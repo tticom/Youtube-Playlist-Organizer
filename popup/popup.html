@@ -52,40 +52,13 @@
     <section class="wl-section">
       <div class="wl-field">
         <div class="wl-field-head">
-          <label for="taxonomy">Categories</label>
-          <button type="button" class="wl-link" id="reset-taxonomy-btn">Reset to defaults</button>
+          <label for="sort-prompt">Sort prompt</label>
+          <button type="button" class="wl-link" id="reset-prompt-btn">Reset to example</button>
         </div>
-        <textarea id="taxonomy" rows="8" spellcheck="false"></textarea>
-        <p class="wl-help">One per line. Top to bottom is the order groups appear in.</p>
+        <textarea id="sort-prompt" rows="7" spellcheck="true"></textarea>
+        <p class="wl-help">Analyze and sort (AI) uses this prompt for categories, group order, and video order. The model can add categories. The result is applied to the playlist straight away.</p>
       </div>
 
-      <label class="wl-row" for="max-new">
-        <span class="wl-row-label">Max new categories</span>
-        <input type="number" id="max-new" class="wl-row-number" min="0" max="10" step="1">
-      </label>
-      <p class="wl-help wl-row-help">How many categories the model may invent when nothing above fits.</p>
-
-      <div class="wl-field">
-        <label for="extra">Extra instructions</label>
-        <textarea id="extra" rows="3" placeholder="e.g. Keep cooking and baking separate"></textarea>
-      </div>
-    </section>
-
-    <section class="wl-section">
-      <h2 class="wl-section-title">Sort defaults</h2>
-      <label class="wl-row" for="sort-within-group">
-        <span class="wl-row-label">Within a group</span>
-        <select id="sort-within-group" class="wl-row-select"></select>
-      </label>
-      <label class="wl-row" for="sort-in-progress">
-        <span class="wl-row-label">Group in progress</span>
-        <input type="checkbox" id="sort-in-progress" class="wl-switch" role="switch">
-      </label>
-      <label class="wl-row" for="sort-group-order">
-        <span class="wl-row-label">Group order</span>
-        <select id="sort-group-order" class="wl-row-select"></select>
-      </label>
-      <p class="wl-help wl-row-help">Used by Analyze &amp; sort. The preview has the same controls; changing them there updates these.</p>
     </section>
 
     <footer class="wl-footer">

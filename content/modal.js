@@ -1,63 +1,26 @@
 // content/modal.js
-// The extension's entire preview UI. Owns no sorting logic — renders state and
-// emits callbacks. Deliberately not anchored to any YouTube element.
+// The extension's dialog and page buttons. Owns no sorting logic — renders state
+// and emits callbacks. Deliberately not anchored to any YouTube element.
 
 const WLModal = {
-  IN_PROGRESS_LABEL: 'In progress',
-  CHEVRON_ICON: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.707 8.793a1 1 0 00-1.414 0L12 14.086 6.707 8.793a1 1 0 10-1.414 1.414L12 16.914l6.707-6.707a1 1 0 000-1.414Z"/></svg>',
-  // Eye = watched position is honoured; crossed eye = marked as unwatched.
-  EYE_ICON: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>',
-  EYE_OFF_ICON: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/></svg>',
+  TRIGGER_ICON: 'M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z',
   // A slab-serif H, the conventional glyph for a heading.
-  HEADINGS_ICON: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h6v2H8.5v4.5h7V6H14V4h6v2h-1.5v12H20v2h-6v-2h1.5v-5.5h-7V18H10v2H4v-2h1.5V6H4z"/></svg>',
+  HEADINGS_ICON: 'M4 4h6v2H8.5v4.5h7V6H14V4h6v2h-1.5v12H20v2h-6v-2h1.5v-5.5h-7V18H10v2H4v-2h1.5V6H4z',
   HEADINGS_TOGGLE_ID: 'wl-headings-toggle',
-  CHECK_ICON: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>',
+  // The chip this copy of the script created. A second enabled copy of the
+  // extension shares the DOM, and each must leave the other's chip alone.
+  _headingsButton: null,
 
-  // Mirror of lib/sort.js SORT_CHOICES — content scripts cannot import lib/.
-  // tests/modal.test.js pins the two copies together.
-  SORT_CHOICES: {
-    withinGroup: [
-      { value: 'duration-asc', label: 'Shortest first' },
-      { value: 'duration-desc', label: 'Longest first' },
-      { value: 'playlist', label: 'Playlist order' },
-      { value: 'title', label: 'Title A–Z' },
-    ],
-    inProgress: [
-      { value: 'top', label: 'Own group on top' },
-      { value: 'within', label: 'Inside their category' },
-    ],
-    groupOrder: [
-      { value: 'taxonomy', label: 'My category order' },
-      { value: 'size', label: 'Largest group first' },
-      { value: 'size-asc', label: 'Smallest group first' },
-      { value: 'alpha', label: 'Alphabetical' },
-    ],
-  },
-  // The rows of the mode-choice view, in display order. `label` is HTML.
+  // The rows of the mode-choice view, in display order.
   MODES: [
-    { mode: 'ai', label: 'Analyze &amp; sort', detail: 'Groups videos by topic using Claude. Needs an API key. Takes a few seconds.' },
-    { mode: 'duration', label: 'Sort by duration', detail: 'Shortest first. Instant, no API key needed.' },
-    { mode: 'title', label: 'Sort by title', detail: 'A to Z. Instant, no API key needed.' },
-    { mode: 'channel', label: 'Sort by channel', detail: 'Channel name A to Z, then title. Instant, no API key needed.' },
+    { mode: 'ai', label: 'Analyze and sort (AI)', detail: 'Groups and orders videos using your Sort prompt, then applies the result.' },
+    { mode: 'learning', label: 'Sort by learning order (AI)', detail: 'Orders courses from first lesson to last and applies it. Up to 150 videos; uses your AI model.' },
+    { mode: 'duration', label: 'Sort by duration', detail: 'Shortest first. Applies at once, no API key needed.' },
+    { mode: 'title', label: 'Sort by title', detail: 'A to Z. Applies at once, no API key needed.' },
+    { mode: 'channel', label: 'Sort by channel', detail: 'Channel name A to Z, then title. Applies at once, no API key needed.' },
+    { mode: 'upload-newest', label: 'Sort by upload age: newest first', detail: 'Uses each video’s upload date and applies at once. No API key needed.' },
+    { mode: 'upload-oldest', label: 'Sort by upload age: oldest first', detail: 'Uses each video’s upload date and applies at once. No API key needed.' },
   ],
-  SORT_FIELD_LABELS: {
-    withinGroup: 'Within a group',
-    inProgress: 'Group in progress',
-    groupOrder: 'Group order',
-  },
-  // inProgress has exactly two values, so it renders as a switch: on is 'top',
-  // off is 'within'.
-  SORT_CHECKBOX_VALUES: { inProgress: { on: 'top', off: 'within' } },
-  // Collapsed by default; remembered for the life of the page so a re-render
-  // after a change does not fold the panel the user just opened.
-  _sortOptionsOpen: false,
-  // The option whose choice list is unfolded, or null. Choosing collapses it,
-  // so a re-render after the change lands back on the option rows.
-  _openSortKey: null,
-
-  // Whether the mode view offers Undo and Clear headings; set by open() from
-  // the panel's stored state.
-  _canUndo: false,
   _hasHeadings: false,
 
   _root: null,
@@ -65,76 +28,55 @@ const WLModal = {
   _handlers: {},
   _keyHandler: null,
 
-  /**
-   * Collapse a flat sort order into consecutive runs sharing a cluster.
-   * A video with no `cluster` property at all (duration mode) yields a group
-   * named null, which renders without a heading.
-   */
-  toGroups(sortOrder) {
-    const groups = [];
-    let current = null;
-
-    for (const video of sortOrder) {
-      const name = video.cluster === null ? this.IN_PROGRESS_LABEL
-        : video.cluster === undefined ? null
-        : video.cluster;
-
-      if (!current || current.name !== name) {
-        current = { name, videos: [] };
-        groups.push(current);
-      }
-      current.videos.push(video);
-    }
-    return groups;
-  },
-
-  formatDuration(seconds) {
-    const total = Math.max(0, Math.round(Number(seconds) || 0));
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const secs = total % 60;
-
-    return hours > 0
-      ? `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
-      : `${minutes}:${String(secs).padStart(2, '0')}`;
-  },
-
-  /**
-   * Sorted videos carry `inProgress` from lib/sort.js; a `cluster: null` fallback
-   * keeps a sortState persisted before that field existed rendering correctly.
-   */
-  isInProgress(video) {
-    return video.inProgress ?? video.cluster === null;
-  },
-
-  /**
-   * A started video reads "2:14 / 5:24". One the user marked unwatched reads
-   * like any unwatched video, "5:24": the pressed eye already shows the
-   * override, and a "0:00 /" prefix looked like a bug.
-   */
-  metaFor(video) {
-    if (video.unavailable) return 'unavailable';
-    // Outside AI mode there is no override, so the real position always shows.
-    const started = this.isInProgress(video) || !('cluster' in video);
-    if (started && this.hasWatchTime(video)) {
-      const pct = Number(video.percentWatched) || 0;
-      return `${this.formatDuration(video.duration * pct / 100)} / ${this.formatDuration(video.duration)}`;
-    }
-    return this.formatDuration(video.duration);
-  },
-
-  /**
-   * Where the unwatch control can help: videos the sorter treats as started,
-   * or ones the user overrode. Under 10% is "unwatched" to the sorter
-   * (lib/sort.js WATCHED_THRESHOLD), so a 5% video gets no control — a
-   * pressed button there would be lying and clicking it would change nothing.
-   */
-  hasWatchTime(video) {
-    if (video.unavailable) return false;
-    return this.isInProgress(video) || Number(video.percentWatched) >= 10;
-  },
-
   // ── Trigger ────────────────────────────────────────────────────────────
+
+  _svgIcon(pathD) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = typeof document.createElementNS === 'function'
+      ? document.createElementNS(ns, 'svg')
+      : document.createElement('svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = typeof document.createElementNS === 'function'
+      ? document.createElementNS(ns, 'path')
+      : document.createElement('path');
+    path.setAttribute('d', pathD);
+    svg.appendChild?.(path);
+    return svg;
+  },
+
+  _appendContent(el, ...items) {
+    if (typeof el.replaceChildren === 'function') {
+      el.replaceChildren(...items);
+      return;
+    }
+    if (typeof el.append === 'function') {
+      el.textContent = '';
+      el.append(...items);
+      return;
+    }
+    if (typeof el.appendChild === 'function') {
+      el.textContent = '';
+      for (const item of items) {
+        el.appendChild(typeof item === 'string' && typeof document.createTextNode === 'function'
+          ? document.createTextNode(item)
+          : item);
+      }
+      return;
+    }
+    // Minimal test stubs without child methods still inspect textContent.
+    el.textContent = items.filter(i => typeof i === 'string').join('');
+  },
+
+  // YouTube keeps previously visited ytd-browse pages in the DOM with [hidden];
+  // ignore elements inside hidden/unlaid-out containers.
+  _isVisible(el) {
+    if (!el) return false;
+    if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+    if (typeof el.getClientRects === 'function') return el.getClientRects().length > 0;
+    return true;
+  },
 
   /**
    * Idempotent: safe to call on every navigation.
@@ -145,10 +87,14 @@ const WLModal = {
     const host = this.findTriggerHost();
     if (existing) {
       // YouTube renders the chip row after the page is otherwise ready, so a
-      // trigger that mounted floating moves into the row once it exists.
-      if (host && !existing.classList.contains('wl-trigger-inline')) {
-        existing.classList.add('wl-trigger-inline');
+      // trigger that mounted floating moves into the row once it exists — and
+      // an inline trigger trapped inside a hidden cached page recovers too.
+      if (host && (!existing.classList?.contains('wl-trigger-inline') || !this._isVisible(existing))) {
+        existing.classList?.add('wl-trigger-inline');
         host.appendChild(existing);
+      } else if (!host && existing.classList?.contains('wl-trigger-inline') && !this._isVisible(existing)) {
+        existing.classList?.remove?.('wl-trigger-inline');
+        document.body.appendChild(existing);
       }
       return false;
     }
@@ -158,7 +104,7 @@ const WLModal = {
     button.className = 'wl-trigger';
     button.type = 'button';
     button.setAttribute('aria-label', 'Organize this playlist');
-    button.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z"/></svg>Organize`;
+    this._appendContent(button, this._svgIcon(this.TRIGGER_ICON), 'Organize');
     button.addEventListener('click', () => onOpen());
 
     // Appended AFTER YouTube's chips, never before them: the chip bar resolves
@@ -174,16 +120,24 @@ const WLModal = {
     return true;
   },
 
-  /** The chip row above the playlist items, or null when YouTube's markup has none. */
+  /** The visible chip row above the playlist items, or null when YouTube's markup has none. */
   findTriggerHost() {
     const hosts = (typeof SELECTORS !== 'undefined' && SELECTORS.TRIGGER_HOSTS) || [];
+    const queryAll = (sel) => {
+      if (typeof document.querySelectorAll === 'function') {
+        const list = [...document.querySelectorAll(sel)];
+        if (list.length > 0) return list;
+      }
+      const single = document.querySelector(sel);
+      return single ? [single] : [];
+    };
     for (const entry of hosts) {
       if (typeof entry === 'string') {
-        const el = document.querySelector(entry);
-        if (el) return el;
+        const visible = queryAll(entry).find(el => this._isVisible(el));
+        if (visible) return visible;
       } else if (entry && entry.parentOf) {
-        const child = document.querySelector(entry.parentOf);
-        if (child && child.parentElement) return child.parentElement;
+        const match = queryAll(entry.parentOf).find(el => el.parentElement && this._isVisible(el.parentElement));
+        if (match) return match.parentElement;
       }
     }
     return null;
@@ -203,6 +157,7 @@ const WLModal = {
    */
   syncHeadingsToggle(state, { onToggle } = {}) {
     let button = document.querySelector(`#${this.HEADINGS_TOGGLE_ID}`);
+    if (button && button !== this._headingsButton) return;
     if (!state) { button?.remove(); return; }
     const trigger = document.querySelector('#wl-trigger');
     if (!trigger) return;
@@ -221,6 +176,7 @@ const WLModal = {
     }
     if (!button) {
       button = document.createElement('button');
+      this._headingsButton = button;
       button.id = this.HEADINGS_TOGGLE_ID;
       button.type = 'button';
       button.addEventListener('click', () => onToggle?.());
@@ -228,7 +184,7 @@ const WLModal = {
     button.className = inline ? 'wl-trigger wl-trigger-inline wl-headings-toggle' : 'wl-trigger wl-headings-toggle';
     button.setAttribute('aria-pressed', String(shown));
     button.setAttribute('aria-label', `${label} in this playlist`);
-    button.innerHTML = `${this.HEADINGS_ICON}${label}`;
+    this._appendContent(button, this._svgIcon(this.HEADINGS_ICON), label);
     if (inline && parent) parent.appendChild(button);
     else if (parent) parent.insertBefore(button, trigger.nextSibling);
     else document.body.appendChild(button);
@@ -251,25 +207,42 @@ const WLModal = {
 
   // ── Modal shell ────────────────────────────────────────────────────────
 
-  open(handlers = {}, { canUndo = false, hasHeadings = false } = {}) {
+  open(handlers = {}, { hasHeadings = false } = {}) {
     this.close();
     this._handlers = handlers;
-    this._canUndo = canUndo;
     this._hasHeadings = hasHeadings;
     this._lastFocused = document.activeElement;
 
     const backdrop = document.createElement('div');
     backdrop.className = 'wl-modal-backdrop';
-    backdrop.innerHTML = `
-      <div class="wl-modal" role="dialog" aria-modal="true" aria-labelledby="wl-modal-title">
-        <div class="wl-modal-header">
-          <h2 class="wl-modal-title" id="wl-modal-title">Organize playlist</h2>
-          <span class="wl-modal-status" id="wl-modal-status"></span>
-        </div>
-        <div class="wl-modal-body" id="wl-modal-body"></div>
-        <div class="wl-modal-footer" id="wl-modal-footer"></div>
-      </div>
-    `;
+
+    const dialog = document.createElement('div');
+    dialog.className = 'wl-modal';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'wl-modal-title');
+
+    const header = document.createElement('div');
+    header.className = 'wl-modal-header';
+    const title = document.createElement('h2');
+    title.className = 'wl-modal-title';
+    title.id = 'wl-modal-title';
+    title.textContent = 'Organize playlist';
+    const status = document.createElement('span');
+    status.className = 'wl-modal-status';
+    status.id = 'wl-modal-status';
+    header.append(title, status);
+
+    const body = document.createElement('div');
+    body.className = 'wl-modal-body';
+    body.id = 'wl-modal-body';
+
+    const footer = document.createElement('div');
+    footer.className = 'wl-modal-footer';
+    footer.id = 'wl-modal-footer';
+
+    dialog.append(header, body, footer);
+    backdrop.appendChild(dialog);
 
     document.body.appendChild(backdrop);
     this._root = backdrop;
@@ -348,12 +321,32 @@ const WLModal = {
       const button = document.createElement('button');
       button.className = 'wl-mode-btn';
       button.type = 'button';
-      button.innerHTML = `${label}<small>${detail}</small>`;
+      const caption = document.createElement('small');
+      caption.textContent = detail;
+      button.append(label, caption);
       button.addEventListener('click', () => this._handlers.onSort?.(mode));
       return button;
     });
     wrap.append(...buttons);
     body.appendChild(wrap);
+
+    const dedupe = document.createElement('button');
+    dedupe.className = 'wl-mode-btn';
+    dedupe.type = 'button';
+    const dedupeDetail = document.createElement('small');
+    dedupeDetail.textContent = 'Keep the first occurrence of each video and remove later copies.';
+    dedupe.append('Remove duplicates', dedupeDetail);
+    dedupe.addEventListener('click', () => this._handlers.onFindDuplicates?.());
+    wrap.appendChild(dedupe);
+
+    const copy = document.createElement('button');
+    copy.className = 'wl-mode-btn';
+    copy.type = 'button';
+    const copyDetail = document.createElement('small');
+    copyDetail.textContent = 'Copy this playlist into a private playlist you own, then organize your copy.';
+    copy.append('Copy to my private playlist', copyDetail);
+    copy.addEventListener('click', () => this._handlers.onCopyPlaylist?.());
+    wrap.appendChild(copy);
 
     if (this._hasHeadings) {
       const clear = document.createElement('button');
@@ -362,15 +355,6 @@ const WLModal = {
       clear.textContent = 'Clear headings';
       clear.addEventListener('click', () => this._handlers.onClearHeadings?.());
       footer.appendChild(clear);
-    }
-
-    if (this._canUndo) {
-      const undo = document.createElement('button');
-      undo.className = 'wl-modal-btn';
-      undo.type = 'button';
-      undo.textContent = 'Undo last sort';
-      undo.addEventListener('click', () => this._handlers.onUndo?.());
-      footer.appendChild(undo);
     }
 
     const cancel = document.createElement('button');
@@ -407,7 +391,9 @@ const WLModal = {
 
     const bar = document.createElement('div');
     bar.className = 'wl-progress-bar';
-    bar.innerHTML = `<div class="wl-progress-fill"></div>`;
+    const fill = document.createElement('div');
+    fill.className = 'wl-progress-fill';
+    bar.appendChild(fill);
 
     busy.append(label, bar);
     body.appendChild(busy);
@@ -426,271 +412,166 @@ const WLModal = {
     if (cancellable) cancel.focus();
   },
 
-  /**
-   * `sortOptions` is the set the order was built with; when given, the option
-   * selects render above the list. Duration mode passes none and gets no row.
-   */
-  showPreview(sortOrder, sortOptions = null) {
+  showDuplicates(duplicates) {
     const body = this._body();
     const footer = this._footer();
     if (!body) return;
-
     this._cancellable = true;
-
-    // A re-render triggered by one of the controls must not steal focus from it:
-    // arrow keys on a focused radio fire `change` per step, and jumping to Apply
-    // after each would strand a keyboard user. A radio's own list has just
-    // collapsed by then, so focus goes to the row that opens it.
-    const active = document.activeElement;
-    const focusedControl = active?.getAttribute?.('data-wl-sort')
-      ?? active?.getAttribute?.('data-wl-sort-choice')
-      ?? null;
-
     this.setStatus('');
     body.textContent = '';
     footer.textContent = '';
 
-    if (sortOptions) {
-      const row = this._renderSortOptions(sortOptions);
-      const toggle = this._renderDisclosureRow('toggle', 'Sort options');
-      toggle.className += ' wl-row-disclosure';
-      toggle.setAttribute('aria-expanded', String(this._sortOptionsOpen));
-      row.hidden = !this._sortOptionsOpen;
-      toggle.addEventListener('click', () => {
-        this._sortOptionsOpen = !this._sortOptionsOpen;
-        row.hidden = !this._sortOptionsOpen;
-        toggle.setAttribute('aria-expanded', String(this._sortOptionsOpen));
-      });
-      body.append(toggle, row);
-    }
+    const summary = document.createElement('p');
+    summary.className = 'wl-hint';
+    summary.textContent = duplicates.length
+      ? `${duplicates.length} later cop${duplicates.length === 1 ? 'y' : 'ies'} will be removed. The first occurrence of each video stays in place.`
+      : 'No duplicate videos found.';
+    body.appendChild(summary);
 
-    // The eye control only appears on hover, so say what it does once, up front.
-    if (sortOrder.some(v => 'cluster' in v && this.hasWatchTime(v))) {
-      const hint = document.createElement('p');
-      hint.className = 'wl-hint';
-      hint.textContent = 'Started videos sort by time left within their group. Hover one and click the eye to treat it as unwatched instead.';
-      body.appendChild(hint);
-    }
-
-    for (const group of this.toGroups(sortOrder)) {
-      if (group.name !== null) {
-        const heading = document.createElement('h3');
-        const inProgress = group.name === this.IN_PROGRESS_LABEL;
-        heading.className = inProgress ? 'wl-group-heading wl-in-progress' : 'wl-group-heading';
-        const label = document.createElement('span');
-        label.className = 'wl-group-label';
-        label.textContent = group.name;
-        heading.append(label, this._renderGroupMeta(group.videos));
-        body.appendChild(heading);
+    if (duplicates.length) {
+      const counts = new Map();
+      for (const video of duplicates) {
+        const current = counts.get(video.id);
+        if (current) current.count++;
+        else counts.set(video.id, { title: video.title, count: 1 });
       }
-      for (const video of group.videos) body.appendChild(this._renderItem(video));
-    }
-
-    const apply = document.createElement('button');
-    apply.className = 'wl-modal-btn wl-primary';
-    apply.type = 'button';
-    apply.textContent = 'Apply Sort';
-    apply.addEventListener('click', () => this._handlers.onApply?.());
-
-    const cancel = document.createElement('button');
-    cancel.className = 'wl-modal-btn';
-    cancel.type = 'button';
-    cancel.textContent = 'Cancel';
-    cancel.addEventListener('click', () => this._cancel());
-
-    footer.append(apply, cancel);
-    const restore = focusedControl
-      ? body.querySelector?.(`[data-wl-sort="${focusedControl}"]`)
-      : null;
-    (restore || apply).focus();
-  },
-
-  /** "12 videos · 3h 12m" under a preview heading, same markup as the injected headings. */
-  _renderGroupMeta(videos) {
-    const meta = document.createElement('span');
-    meta.className = 'wl-heading-meta';
-    const count = document.createElement('span');
-    count.className = 'wl-heading-count';
-    count.textContent = `${videos.length} video${videos.length === 1 ? '' : 's'}`;
-    meta.appendChild(count);
-    // WLHeadings loads after this file but this runs at click time, long after
-    // every content script is in.
-    const remaining = WLHeadings.remainingSeconds(videos);
-    if (remaining > 0) {
-      const total = document.createElement('span');
-      total.className = 'wl-heading-total';
-      total.textContent = WLHeadings.formatTotal(remaining);
-      meta.appendChild(total);
-    }
-    return meta;
-  },
-
-  /** A 40px menu row: label, optional current-value text, chevron. */
-  _renderDisclosureRow(key, label, value = null) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'wl-row';
-    row.setAttribute('data-wl-sort', key);
-    const caption = document.createElement('span');
-    caption.className = 'wl-row-label';
-    caption.textContent = label;
-    row.appendChild(caption);
-    if (value !== null) {
-      const current = document.createElement('span');
-      current.className = 'wl-row-value';
-      current.textContent = value;
-      row.appendChild(current);
-    }
-    const chevron = document.createElement('span');
-    chevron.className = 'wl-chevron';
-    chevron.innerHTML = this.CHEVRON_ICON;
-    row.appendChild(chevron);
-    return row;
-  },
-
-  _renderSortOptions(sortOptions) {
-    const panel = document.createElement('div');
-    panel.className = 'wl-sort-options';
-    const radios = {};
-    let switchInput = null;
-
-    // Read every control live: two quick changes before the first re-sort
-    // returns must not revert each other through a render-time snapshot.
-    const emit = () => {
-      const current = {};
-      for (const key of Object.keys(this.SORT_CHOICES)) {
-        const toggle = this.SORT_CHECKBOX_VALUES[key];
-        if (toggle) {
-          current[key] = switchInput.checked ? toggle.on : toggle.off;
-          continue;
-        }
-        const checked = radios[key].find(r => r.checked);
-        current[key] = checked ? checked.value : sortOptions[key];
-      }
-      this._handlers.onSortOptionsChange?.(current);
-    };
-
-    // Choice rows first, switches last, whatever order SORT_CHOICES (pinned to
-    // lib/sort.js) happens to list them in.
-    const keys = Object.keys(this.SORT_CHOICES)
-      .sort((a, b) => (a in this.SORT_CHECKBOX_VALUES) - (b in this.SORT_CHECKBOX_VALUES));
-    for (const key of keys) {
-      const choices = this.SORT_CHOICES[key];
-      const toggle = this.SORT_CHECKBOX_VALUES[key];
-
-      if (toggle) {
-        const field = document.createElement('label');
-        field.className = 'wl-row wl-switch-row';
-        const caption = document.createElement('span');
-        caption.className = 'wl-row-label';
-        caption.textContent = this.SORT_FIELD_LABELS[key];
-        switchInput = document.createElement('input');
-        switchInput.type = 'checkbox';
-        switchInput.className = 'wl-switch';
-        switchInput.setAttribute('role', 'switch');
-        switchInput.setAttribute('data-wl-sort', key);
-        switchInput.checked = sortOptions[key] === toggle.on;
-        switchInput.addEventListener('change', emit);
-        field.append(caption, switchInput);
-        panel.appendChild(field);
-        continue;
+      for (const { title, count } of counts.values()) {
+        const row = document.createElement('p');
+        row.className = 'wl-modal-item';
+        row.textContent = `${title} — ${count} extra cop${count === 1 ? 'y' : 'ies'}`;
+        body.appendChild(row);
       }
 
-      const current = choices.find(c => c.value === sortOptions[key]) ?? choices[0];
-      const row = this._renderDisclosureRow(key, this.SORT_FIELD_LABELS[key], current.label);
-      const open = this._openSortKey === key;
-      row.setAttribute('aria-expanded', String(open));
-
-      const list = document.createElement('div');
-      list.className = 'wl-option-list';
-      list.id = `wl-sort-list-${key}`;
-      row.setAttribute('aria-controls', list.id);
-      list.setAttribute('role', 'radiogroup');
-      list.setAttribute('aria-label', this.SORT_FIELD_LABELS[key]);
-      list.hidden = !open;
-
-      radios[key] = [];
-      for (const { value, label } of choices) {
-        const option = document.createElement('label');
-        option.className = 'wl-row wl-option';
-        const radio = document.createElement('input');
-        radio.type = 'radio';
-        radio.name = `wl-${key}`;
-        radio.value = value;
-        radio.setAttribute('data-wl-sort-choice', key);
-        radio.checked = value === sortOptions[key];
-        radio.addEventListener('change', () => {
-          this._openSortKey = null;
-          // Hiding a list that still holds focus drops focus to <body>, which
-          // the post-re-sort focus restore then reads as "nothing focused".
-          row.focus?.();
-          list.hidden = true;
-          row.setAttribute('aria-expanded', 'false');
-          emit();
-        });
-        radios[key].push(radio);
-        const check = document.createElement('span');
-        check.className = 'wl-option-check';
-        check.innerHTML = this.CHECK_ICON;
-        const caption = document.createElement('span');
-        caption.className = 'wl-row-label';
-        caption.textContent = label;
-        option.append(radio, check, caption);
-        list.appendChild(option);
-      }
-
-      row.addEventListener('click', () => {
-        const nowOpen = this._openSortKey !== key;
-        this._openSortKey = nowOpen ? key : null;
-        list.hidden = !nowOpen;
-        row.setAttribute('aria-expanded', String(nowOpen));
-        // Only one list unfolds at a time, like a menu.
-        for (const sibling of panel.children) {
-          if (sibling === row || sibling === list) continue;
-          if (sibling.className === 'wl-option-list') sibling.hidden = true;
-          else if (sibling.getAttribute('aria-expanded') !== null) sibling.setAttribute('aria-expanded', 'false');
-        }
-      });
-
-      panel.append(row, list);
+      const remove = document.createElement('button');
+      remove.className = 'wl-modal-btn wl-primary';
+      remove.type = 'button';
+      remove.textContent = `Remove ${duplicates.length} duplicate${duplicates.length === 1 ? '' : 's'}`;
+      remove.addEventListener('click', () => this._handlers.onRemoveDuplicates?.());
+      footer.appendChild(remove);
     }
-    return panel;
+
+    const back = document.createElement('button');
+    back.className = 'wl-modal-btn';
+    back.type = 'button';
+    back.textContent = 'Back';
+    back.addEventListener('click', () => this.showModes());
+    footer.appendChild(back);
+    footer.children[0]?.focus();
   },
 
-  _renderItem(video) {
-    const row = document.createElement('div');
-    row.className = video.unavailable ? 'wl-modal-item wl-unavailable' : 'wl-modal-item';
+  showCopyTargetForm() {
+    const body = this._body();
+    const footer = this._footer();
+    if (!body) return;
+    this._cancellable = true;
+    this.setStatus('');
+    body.textContent = '';
+    footer.textContent = '';
 
-    const title = document.createElement('span');
-    title.className = 'wl-item-title';
-    title.textContent = video.title;
+    const label = document.createElement('label');
+    label.className = 'wl-copy-label';
+    label.textContent = 'Private destination playlist URL or ID';
+    const input = document.createElement('input');
+    input.className = 'wl-copy-input';
+    input.type = 'text';
+    input.placeholder = 'https://www.youtube.com/playlist?list=...';
+    input.setAttribute('aria-label', 'Private destination playlist URL or ID');
+    label.appendChild(input);
+    body.appendChild(label);
+    const hint = document.createElement('p');
+    hint.className = 'wl-hint';
+    hint.textContent = 'Create a private playlist in YouTube first, or choose one you already own. Videos already there will be skipped.';
+    body.appendChild(hint);
 
-    const meta = document.createElement('span');
-    meta.className = 'wl-item-meta';
-    meta.textContent = this.metaFor(video);
+    const preview = document.createElement('button');
+    preview.className = 'wl-modal-btn wl-primary';
+    preview.type = 'button';
+    preview.textContent = 'Check playlists';
+    preview.addEventListener('click', () => this._handlers.onPreviewCopy?.(input.value));
+    footer.appendChild(preview);
+    const back = document.createElement('button');
+    back.className = 'wl-modal-btn';
+    back.type = 'button';
+    back.textContent = 'Back';
+    back.addEventListener('click', () => this.showModes());
+    footer.appendChild(back);
+    input.focus();
+  },
 
-    row.appendChild(title);
-
-    // Only an AI order carries `cluster`; the simple sorts have no cached
-    // analysis for the toggle's RESORT to recompute against.
-    if ('cluster' in video && this.hasWatchTime(video)) {
-      const pressed = !this.isInProgress(video);
-      const toggle = document.createElement('button');
-      toggle.className = 'wl-unwatch-btn';
-      toggle.type = 'button';
-      toggle.innerHTML = pressed ? this.EYE_OFF_ICON : this.EYE_ICON;
-      // The name stays fixed; aria-pressed carries the state (ARIA toggle-button pattern).
-      toggle.setAttribute('aria-pressed', String(pressed));
-      toggle.setAttribute('aria-label', 'Mark as unwatched');
-      toggle.title = pressed ? 'Marked as unwatched (click to undo)' : 'Mark as unwatched';
-      toggle.addEventListener('click', () => this._handlers.onToggleUnwatched?.(video.id));
-      row.appendChild(toggle);
+  showCopyPreview(preview) {
+    const body = this._body();
+    const footer = this._footer();
+    if (!body) return;
+    this._cancellable = true;
+    this.setStatus('');
+    body.textContent = '';
+    footer.textContent = '';
+    const summary = document.createElement('p');
+    summary.className = 'wl-hint';
+    summary.textContent = `Copy ${preview.copy.length} video${preview.copy.length === 1 ? '' : 's'} to private playlist “${preview.targetTitle}”. ${preview.alreadyPresent} already there or repeated in the source; ${preview.unavailable} unavailable.`;
+    body.appendChild(summary);
+    for (const video of preview.copy.slice(0, 20)) {
+      const item = document.createElement('p');
+      item.className = 'wl-modal-item';
+      item.textContent = video.title;
+      body.appendChild(item);
     }
-    row.appendChild(meta);
-    return row;
+    if (preview.copy.length > 20) {
+      const more = document.createElement('p');
+      more.className = 'wl-hint';
+      more.textContent = `And ${preview.copy.length - 20} more.`;
+      body.appendChild(more);
+    }
+    if (preview.copy.length) {
+      const confirm = document.createElement('button');
+      confirm.className = 'wl-modal-btn wl-primary';
+      confirm.type = 'button';
+      confirm.textContent = `Copy ${preview.copy.length} videos`;
+      confirm.addEventListener('click', () => this._handlers.onConfirmCopy?.());
+      footer.appendChild(confirm);
+    }
+    const back = document.createElement('button');
+    back.className = 'wl-modal-btn';
+    back.type = 'button';
+    back.textContent = 'Back';
+    back.addEventListener('click', () => this.showCopyTargetForm());
+    footer.appendChild(back);
+    footer.children[0]?.focus();
+  },
+
+  showCopyResult({ targetId, targetTitle, added, unavailable, alreadyPresent }) {
+    const body = this._body();
+    const footer = this._footer();
+    if (!body) return;
+    this._cancellable = true;
+    this.setStatus('');
+    body.textContent = '';
+    footer.textContent = '';
+    const summary = document.createElement('p');
+    summary.className = 'wl-hint';
+    summary.textContent = `YouTube confirmed ${added} video${added === 1 ? '' : 's'} added to “${targetTitle}”. ${alreadyPresent} already there or repeated; ${unavailable} unavailable.`;
+    body.appendChild(summary);
+    const link = document.createElement('a');
+    link.className = 'wl-copy-link';
+    link.href = `https://www.youtube.com/playlist?list=${encodeURIComponent(targetId)}`;
+    link.textContent = 'Open my playlist';
+    body.appendChild(link);
+    const close = document.createElement('button');
+    close.className = 'wl-modal-btn';
+    close.type = 'button';
+    close.textContent = 'Close';
+    close.addEventListener('click', () => this._cancel());
+    footer.appendChild(close);
+    close.focus();
   },
 
   showError(message) {
+    // A content script left on a tab after an extension reload cannot recover
+    // by retrying: its storage and messaging APIs belong to the old context.
+    if (String(message).includes('Extension context invalidated')) {
+      location.reload();
+      return;
+    }
     const body = this._body();
     const footer = this._footer();
     if (!body) return;

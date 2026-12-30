@@ -45,7 +45,6 @@ function loadPanel(sandbox = {}) {
       close() {},
       open() {},
       showBusy() {},
-      showPreview() {},
       showError() {},
       setStatus() {},
     },
@@ -56,8 +55,6 @@ function loadPanel(sandbox = {}) {
     WLStorage: {
       getGroupMap: async () => ({}),
       setGroupMap: async () => {},
-      getUndo: async () => ({}),
-      setUndo: async () => {},
     },
     WLHeadings: {
       boundariesFrom: () => [],
@@ -73,33 +70,27 @@ function loadPanel(sandbox = {}) {
 
 /**
  * Loads WLPanel wired with stubs for chrome.runtime.sendMessage,
- * WLPlaylist.read/applyOrder, WLEnrich.enrich, WLStorage.toggleOverride, and a
- * spyable WLModal — everything runSort()/applySort()/toggleUnwatched() touch.
+ * WLPlaylist.read/applyOrder, WLEnrich.enrich and a spyable WLModal: everything
+ * runSort() and applySort() touch.
  *
  * `reload` stubs `location.reload` (needed by applySort's post-sort reload).
  * `runTimers`, when set, makes the sandboxed `setTimeout` invoke its callback
  * synchronously instead of scheduling a real 1.2s wait.
- * `sortOrder`/`playlistId`, when set, seed WLPanel state so applySort()/
- * toggleUnwatched() can be called directly without going through runSort() first.
- * `setGroupMap`, when set, replaces the default no-op WLStorage.setGroupMap —
- * used by the post-sort persistence tests to observe ordering/timing.
- * `mode` seeds currentMode (default 'ai', the only mode whose session accepts
- * toggleUnwatched()/changeSortOptions()); runSort() overwrites it.
+ * `sortOrder`/`playlistId`, when set, seed WLPanel state so applySort() can be
+ * called directly without going through runSort() first.
+ * `setGroupMap`, when set, replaces the default no-op WLStorage.setGroupMap,
+ * used by the post-sort persistence tests to observe ordering and timing.
  */
-function loadPanelWithStubs({ sendMessage, enrich, videos, applyOrder, toggleOverride, reload, runTimers, sortOrder, playlistId, setGroupMap, setSortOptions, sortOptions, ensureManual, getUndo, setUndo, mode = 'ai' }) {
-  const modalCalls = { showBusy: [], showPreview: [], showPreviewOptions: [], showError: [], setStatus: [], headingsToggle: [] };
+function loadPanelWithStubs({ sendMessage, enrich, videos, applyOrder, reload, runTimers, sortOrder, playlistId, setGroupMap, ensureManual }) {
+  const modalCalls = { showBusy: [], showError: [], headingsToggle: [], handlers: null };
   const sandbox = {
     chrome: { runtime: { sendMessage } },
     WLViewSort: { ensureManual: ensureManual || (async () => 'manual'), current: () => 'Manual' },
-    WLPlaylist: { read: async () => videos, applyOrder },
+    WLPlaylist: { read: async () => videos ?? sortOrder, applyOrder: applyOrder || (async () => ({ applied: true, waitedMs: 0 })) },
     WLEnrich: { enrich },
     WLStorage: {
-      toggleOverride,
       setGroupMap: setGroupMap || (async () => {}),
-      setSortOptions: setSortOptions || (async () => {}),
       getGroupMap: async () => ({}),
-      getUndo: getUndo || (async () => ({})),
-      setUndo: setUndo || (async () => {}),
     },
     WLHeadings: {
       boundariesFrom: (order) => order,
@@ -114,28 +105,57 @@ function loadPanelWithStubs({ sendMessage, enrich, videos, applyOrder, toggleOve
       syncHeadingsToggle(state) { modalCalls.headingsToggle.push(state); },
       verifyTrigger() { return { present: false }; },
       close() {},
-      open() {},
+      open(handlers) { modalCalls.handlers = handlers; },
       showBusy(text) { modalCalls.showBusy.push(text); },
-      showPreview(order, options) { modalCalls.showPreview.push(order); modalCalls.showPreviewOptions.push(options); },
       showError(msg) { modalCalls.showError.push(msg); },
-      setStatus(text) { modalCalls.setStatus.push(text); },
+      setStatus() {},
     },
   };
-  if (reload) {
-    sandbox.location = { ...locationStub, reload };
-  }
-  if (runTimers) {
-    sandbox.setTimeout = (fn) => { fn(); return 0; };
-  }
+  // The post-sort refresh waits 1.2s; never leave a real timer behind.
+  sandbox.setTimeout = runTimers ? (fn) => { fn(); return 0; } : () => 0;
+  if (reload) sandbox.location = { ...locationStub, reload };
   const WLPanel = loadPanel(sandbox);
   if (sortOrder) WLPanel.currentSortOrder = sortOrder;
   if (playlistId) WLPanel.currentPlaylistId = playlistId;
-  if (sortOptions) WLPanel.currentSortOptions = sortOptions;
-  WLPanel.currentMode = mode;
   return { WLPanel, modalCalls, WLModal: sandbox.WLModal };
 }
 
 describe('runSort mode selection', () => {
+  it('sends LEARNING_ORDER for the AI learning mode', async () => {
+    const sent = [];
+    const { WLPanel } = loadPanelWithStubs({
+      sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [] }; },
+      videos: [{ id: 'a', setVideoId: 'A' }],
+    });
+    await WLPanel.runSort('learning');
+    assert.equal(sent[0].type, 'LEARNING_ORDER');
+  });
+
+  it('fetches upload dates before sending an upload-age sort', async () => {
+    const sent = [];
+    let enriched = false;
+    const { WLPanel } = loadPanelWithStubs({
+      sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [] }; },
+      enrich: async (videos) => { enriched = true; videos[0].uploadDate = '2024-01-01'; },
+      videos: [{ id: 'a', setVideoId: 'A' }],
+    });
+    await WLPanel.runSort('upload-newest');
+    assert.equal(enriched, true);
+    assert.equal(sent[0].by, 'upload-newest');
+    assert.equal(sent[0].videos[0].uploadDate, '2024-01-01');
+  });
+
+  it('reports when YouTube returns no upload dates', async () => {
+    const sent = [];
+    const { WLPanel, modalCalls } = loadPanelWithStubs({
+      sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [] }; },
+      enrich: async () => {},
+      videos: [{ id: 'a', setVideoId: 'A' }],
+    });
+    await WLPanel.runSort('upload-oldest');
+    assert.equal(sent.length, 0);
+    assert.match(modalCalls.showError[0], /did not provide upload dates/);
+  });
   it('sends SORT_BY_DURATION and never enriches in duration mode', async () => {
     const sent = [];
     let enriched = false;
@@ -158,14 +178,12 @@ describe('runSort mode selection', () => {
       sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [] }; },
       enrich: async () => {},
       videos: [{ id: 'a', setVideoId: 'A', duration: 60, percentWatched: 0 }],
-      mode: null,
     });
 
     await WLPanel.runSort('duration');
 
     assert.equal(sent[0].by, 'duration');
     assert.ok(modalCalls.showBusy.includes('Sorting by duration...'));
-    assert.equal(WLPanel.currentMode, 'duration');
   });
 
   for (const mode of ['title', 'channel']) {
@@ -176,7 +194,6 @@ describe('runSort mode selection', () => {
         sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [] }; },
         enrich: async () => { enriched = true; },
         videos: [{ id: 'a', setVideoId: 'A', duration: 60, percentWatched: 0 }],
-        mode: null,
       });
 
       await WLPanel.runSort(mode);
@@ -186,11 +203,10 @@ describe('runSort mode selection', () => {
       assert.equal(sent[0].by, mode);
       assert.equal(enriched, false);
       assert.ok(modalCalls.showBusy.includes(`Sorting by ${mode}...`));
-      assert.equal(WLPanel.currentMode, mode);
     });
   }
 
-  it('enriches and sends ANALYZE with a playlistId in ai mode', async () => {
+  it('enriches and sends ANALYZE with the videos in ai mode', async () => {
     const sent = [];
     let enriched = false;
     const { WLPanel } = loadPanelWithStubs({
@@ -203,67 +219,226 @@ describe('runSort mode selection', () => {
 
     assert.equal(enriched, true);
     assert.equal(sent[0].type, 'ANALYZE');
-    assert.ok(sent[0].playlistId, 'ANALYZE must carry the playlistId');
-    assert.equal(WLPanel.currentMode, 'ai');
+    assert.equal(sent[0].videos.length, 1);
   });
 });
 
-describe('RESORT is AI-only', () => {
-  // The background answers RESORT from the last AI run's cache, so a resort
-  // requested from a simple-sort preview would repaint it with that grouping.
-  for (const mode of ['duration', 'title', 'channel', null]) {
-    it(`toggleUnwatched sends nothing and touches nothing when the mode is ${mode}`, async () => {
-      const sent = [];
-      let toggled = false;
+describe('a sort mode applies its result with no second click', () => {
+  const videos = [
+    { id: 'a', setVideoId: 'A', duration: 90, percentWatched: 0 },
+    { id: 'b', setVideoId: 'B', duration: 30, percentWatched: 0 },
+  ];
+  const sorted = [videos[1], videos[0]];
+  const enrich = async (list) => { for (const video of list) video.uploadDate = '2024-01-01'; };
+
+  for (const mode of ['ai', 'learning', 'duration', 'title', 'channel', 'upload-newest', 'upload-oldest']) {
+    it(`${mode}: writes the returned order`, async () => {
+      const applied = [];
       const { WLPanel, modalCalls } = loadPanelWithStubs({
-        sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [] }; },
-        toggleOverride: async () => { toggled = true; return ['v1']; },
-        playlistId: 'PL1',
-        sortOrder: [{ id: 'a', setVideoId: 'A' }],
-        mode,
+        sendMessage: async () => ({ success: true, sortOrder: sorted }),
+        enrich,
+        videos,
+        applyOrder: async (playlistId, ordered) => { applied.push([playlistId, [...ordered]]); return { applied: true, waitedMs: 0 }; },
       });
 
-      await WLPanel.toggleUnwatched('v1');
+      await WLPanel.runSort(mode);
 
-      assert.deepEqual(sent, []);
-      assert.equal(toggled, false, 'the stored override must not flip either');
-      assert.deepEqual(modalCalls.setStatus, []);
-      assert.deepEqual(modalCalls.showPreview, []);
-      assert.deepEqual(WLPanel.currentSortOrder.map(v => v.id), ['a']);
-    });
-
-    it(`changeSortOptions sends nothing and saves nothing when the mode is ${mode}`, async () => {
-      const sent = [];
-      const saved = [];
-      const { WLPanel, modalCalls } = loadPanelWithStubs({
-        sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [] }; },
-        setSortOptions: async (opts) => { saved.push(opts); },
-        playlistId: 'PL1',
-        mode,
-      });
-
-      await WLPanel.changeSortOptions({ withinGroup: 'title', inProgress: 'top', groupOrder: 'alpha' });
-
-      assert.deepEqual(sent, []);
-      assert.deepEqual(saved, []);
-      assert.deepEqual(modalCalls.setStatus, []);
+      assert.deepEqual(applied, [['WL', ['B', 'A']]]);
+      assert.deepEqual(modalCalls.showError, []);
+      assert.match(modalCalls.showBusy.at(-1), /Sort complete/);
     });
   }
 
-  it('a duration run after an AI run closes the door: the next toggle sends nothing', async () => {
-    const sent = [];
-    const { WLPanel } = loadPanelWithStubs({
-      sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [] }; },
-      enrich: async () => {},
-      toggleOverride: async () => ['v1'],
-      videos: [{ id: 'a', setVideoId: 'A', duration: 60, percentWatched: 50 }],
+  it('cancelling while the model is still working writes nothing', async () => {
+    let writes = 0;
+    const context = loadPanelWithStubs({
+      sendMessage: async () => { context.modalCalls.handlers.onCancel(); return { success: true, sortOrder: sorted }; },
+      enrich,
+      videos,
+      applyOrder: async () => { writes++; return { applied: true, waitedMs: 0 }; },
+    });
+    context.WLPanel.openModal();
+
+    await context.WLPanel.runSort('ai');
+
+    assert.equal(writes, 0);
+  });
+
+  it('writes nothing when the sort itself fails', async () => {
+    let writes = 0;
+    const { WLPanel, modalCalls } = loadPanelWithStubs({
+      sendMessage: async () => ({ success: false, error: 'no key' }),
+      enrich,
+      videos,
+      applyOrder: async () => { writes++; return { applied: true, waitedMs: 0 }; },
     });
 
     await WLPanel.runSort('ai');
-    await WLPanel.runSort('duration');
-    await WLPanel.toggleUnwatched('v1');
 
-    assert.deepEqual(sent.map(m => m.type), ['ANALYZE', 'SORT_BY_DURATION']);
+    assert.equal(writes, 0);
+    assert.deepEqual(modalCalls.showError, ['no key']);
+  });
+});
+
+describe('page observer', () => {
+  function loadObserved() {
+    const calls = { mounts: 0, timers: [] };
+    let fire;
+    const location = {
+      href: 'https://www.youtube.com/playlist?list=PL1', pathname: '/playlist', search: '?list=PL1',
+    };
+    const WLPanel = loadPanel({
+      location,
+      setTimeout: (fn) => { calls.timers.push(fn); return calls.timers.length; },
+      MutationObserver: class { constructor(callback) { fire = callback; } observe() {} disconnect() {} },
+      WLModal: {
+        mountTrigger() { calls.mounts++; return false; }, removeTrigger() {}, syncHeadingsToggle() {},
+        verifyTrigger() { return { present: true }; }, close() {},
+      },
+    });
+    calls.mounts = 0;
+    return { WLPanel, calls, location, fire: () => fire([]) };
+  }
+
+  it('answers a burst of mutations with one delayed pass, so it cannot starve the page', () => {
+    const { calls, fire } = loadObserved();
+    for (let i = 0; i < 100; i++) fire();
+    assert.equal(calls.mounts, 0, 'nothing runs synchronously inside the observer');
+    assert.equal(calls.timers.length, 1);
+
+    calls.timers[0]();
+    assert.equal(calls.mounts, 1);
+    fire();
+    assert.equal(calls.timers.length, 2, 'the next burst gets its own pass');
+  });
+
+  it('retires the current run at once when the URL changes', () => {
+    const { WLPanel, calls, location, fire } = loadObserved();
+    const before = WLPanel._runId;
+    location.href = 'https://www.youtube.com/playlist?list=PL2';
+    fire();
+    assert.equal(WLPanel._runId, before + 1);
+    assert.equal(calls.timers.length, 0);
+  });
+});
+
+describe('copy to private playlist', () => {
+  const source = [{ id: 'a', setVideoId: 'A', title: 'Lesson 1' }];
+  const target = [];
+
+  it('previews before writing and copies only after confirmation', async () => {
+    const shown = [];
+    const writes = [];
+    const panel = loadPanel({
+      WLPlaylist: {
+        playlistIdFromInput: () => 'PLtarget123',
+        privateTarget: async () => ({ title: 'My course' }),
+        read: async (id) => id === 'WL' ? source : target,
+        copyCandidates: () => ({ copy: source, unavailable: 0, alreadyPresent: 0 }),
+        addEntries: async (id, videos) => { writes.push([id, videos.length]); return videos.length; },
+        verifyAdded: async () => [],
+      },
+      WLModal: {
+        removeTrigger() {}, close() {},
+        showBusy() {}, showError() {}, setStatus() {},
+        showCopyPreview(preview) { shown.push(preview); },
+        showCopyResult(result) { shown.push(result); },
+      },
+    });
+    await panel.previewCopy('https://www.youtube.com/playlist?list=PLtarget123');
+    assert.equal(shown.length, 1);
+    assert.equal(writes.length, 0);
+    await panel.confirmCopy();
+    assert.deepEqual(writes, [['PLtarget123', 1]]);
+    assert.equal(shown[1].added, 1);
+  });
+
+  it('refuses to copy if the destination changed after preview', async () => {
+    let reads = 0;
+    let writes = 0;
+    const errors = [];
+    const panel = loadPanel({
+      WLPlaylist: {
+        playlistIdFromInput: () => 'PLtarget123',
+        privateTarget: async () => ({ title: 'My course' }),
+        read: async (id) => id === 'WL' ? source : (++reads === 1 ? target : [{ id: 'x', setVideoId: 'X' }]),
+        copyCandidates: () => ({ copy: source, unavailable: 0, alreadyPresent: 0 }),
+        addEntries: async () => { writes++; },
+      },
+      WLModal: { removeTrigger() {}, close() {}, showBusy() {}, showCopyPreview() {}, showError(message) { errors.push(message); } },
+    });
+    await panel.previewCopy('PLtarget123');
+    await panel.confirmCopy();
+    assert.equal(writes, 0);
+    assert.match(errors[0], /changed since the preview/);
+  });
+});
+
+describe('duplicate removal', () => {
+  const before = [
+    { id: 'v1', setVideoId: 'A', title: 'One' },
+    { id: 'v2', setVideoId: 'B', title: 'Two' },
+    { id: 'v1', setVideoId: 'C', title: 'One' },
+  ];
+
+  it('previews later copies, verifies the live order, then requests a fresh list', async () => {
+    let reads = 0;
+    const removed = [];
+    const cleared = [];
+    const shown = [];
+    const messages = [];
+    let reloaded = false;
+    const panel = loadPanel({
+      WLPlaylist: {
+        read: async () => ++reads < 3 ? before : before.slice(0, 2),
+        duplicateEntries: () => [{ ...before[2], keptSetVideoId: 'A' }],
+        removeEntries: async (playlistId, ids) => { removed.push([playlistId, ...ids]); },
+      },
+      WLModal: {
+        mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle() {}, verifyTrigger() { return { present: false }; },
+        close() {}, open() {}, showBusy() {}, showError() {}, setStatus() {},
+        showDuplicates(items) { shown.push([...items]); },
+      },
+      WLStorage: {
+        setGroupMap: async (map) => { cleared.push(['group', { ...map }]); },
+        setUndo: async (state) => { cleared.push(['undo', { ...state }]); },
+      },
+      location: { ...locationStub, reload: () => { reloaded = true; } },
+      chrome: { runtime: { sendMessage: async (message) => { messages.push(message); return { success: true }; } } },
+      setTimeout: (fn) => { fn(); return 0; },
+    });
+
+    await panel.findDuplicates();
+    assert.equal(shown.length, 1);
+    assert.equal(removed.length, 0);
+    await panel.removeDuplicates();
+    assert.deepEqual(removed, [['WL', 'C']]);
+    assert.equal(reads, 3);
+    assert.deepEqual(cleared, [['group', {}]]);
+    assert.deepEqual(messages.map(message => message.type), ['REFRESH_PLAYLIST']);
+    assert.equal(reloaded, false);
+  });
+
+  it('does not remove anything if the playlist changed after preview', async () => {
+    let reads = 0;
+    let writes = 0;
+    const errors = [];
+    const panel = loadPanel({
+      WLPlaylist: {
+        read: async () => ++reads === 1 ? before : [before[1], before[0], before[2]],
+        duplicateEntries: () => [{ ...before[2], keptSetVideoId: 'A' }],
+        removeEntries: async () => { writes++; },
+      },
+      WLModal: {
+        mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle() {}, verifyTrigger() { return { present: false }; },
+        close() {}, open() {}, showBusy() {}, showError(message) { errors.push(message); },
+        setStatus() {}, showDuplicates() {},
+      },
+    });
+    await panel.findDuplicates();
+    await panel.removeDuplicates();
+    assert.equal(writes, 0);
+    assert.match(errors[0], /playlist changed since the duplicate preview/i);
   });
 });
 
@@ -274,22 +449,24 @@ describe('runSort — stale run supersession (run token)', () => {
   // start, finish, and render before A is allowed to resume — proving A's late
   // arrival is a no-op rather than a race that sometimes passes.
 
-  it('a superseded run does not call WLModal.showPreview — the newer run\'s order wins', async () => {
+  it('a superseded run writes nothing: only the newer run\'s order is applied', async () => {
     let resolveA;
     let signalReachedA;
     const deferredA = new Promise((resolve) => { resolveA = resolve; });
     const reachedA = new Promise((resolve) => { signalReachedA = resolve; });
 
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
+    const applied = [];
+    const { WLPanel } = loadPanelWithStubs({
+      applyOrder: async (_id, ordered) => { applied.push([...ordered]); return { applied: true, waitedMs: 0 }; },
       sendMessage: async (msg) => {
         if (msg.type === 'ANALYZE') {
           // Run A (ai mode) blocks here until the test lets it through.
           signalReachedA();
           await deferredA;
-          return { success: true, sortOrder: [{ id: 'a', setVideoId: 'A', cluster: 'Topic', duration: 60 }] };
+          return { success: true, sortOrder: [{ id: 'x', setVideoId: 'X', cluster: 'Topic', duration: 60 }] };
         }
         // Run B (duration mode) resolves immediately.
-        return { success: true, sortOrder: [{ id: 'b', setVideoId: 'B', cluster: null, duration: 30, percentWatched: 0 }] };
+        return { success: true, sortOrder: [{ id: 'x', setVideoId: 'X', duration: 30 }] };
       },
       enrich: async () => {},
       videos: [{ id: 'x', setVideoId: 'X', duration: 60, percentWatched: 0 }],
@@ -299,20 +476,12 @@ describe('runSort — stale run supersession (run token)', () => {
     await reachedA; // wait until A is actually parked, not just "started"
     await WLPanel.runSort('duration'); // supersedes A (bumps _runId) and completes fully
 
-    assert.deepEqual(
-      modalCalls.showPreview.map(order => order.map(v => v.setVideoId)),
-      [['B']],
-      'only run B\'s order should have been shown'
-    );
+    assert.deepEqual(applied, [['X']], 'run B applied its order');
 
     resolveA(); // let A resume — its runId no longer matches WLPanel._runId
     await runA;
 
-    assert.deepEqual(
-      modalCalls.showPreview.map(order => order.map(v => v.setVideoId)),
-      [['B']],
-      'a superseded run must not call showPreview once it resolves'
-    );
+    assert.deepEqual(applied, [['X']], 'the stale run must not write once it resolves');
   });
 
   it('a superseded run does not call WLModal.showError when it fails after being superseded', async () => {
@@ -327,7 +496,7 @@ describe('runSort — stale run supersession (run token)', () => {
           signalReachedA();
           await deferredA; // will reject once the test triggers it
         }
-        return { success: true, sortOrder: [{ id: 'b', setVideoId: 'B', cluster: null, duration: 30, percentWatched: 0 }] };
+        return { success: true, sortOrder: [{ id: 'x', setVideoId: 'X', duration: 30 }] };
       },
       enrich: async () => {},
       videos: [{ id: 'x', setVideoId: 'X', duration: 60, percentWatched: 0 }],
@@ -343,16 +512,18 @@ describe('runSort — stale run supersession (run token)', () => {
     assert.equal(
       modalCalls.showError.length,
       0,
-      'a superseded run must not paint an error over a newer run\'s preview'
+      'a superseded run must not paint an error over a newer run'
     );
   });
 });
 
 describe('applySort — post-sort reload', () => {
-  it('reloads after a confirmed sort', async () => {
+  it('requests a cache-bypassing refresh after a confirmed sort', async () => {
     let reloaded = false;
+    const messages = [];
     const { WLPanel } = loadPanelWithStubs({
       applyOrder: async () => ({ applied: true, waitedMs: 1200 }),
+      sendMessage: async (message) => { messages.push(message); return { success: true }; },
       reload: () => { reloaded = true; },
       runTimers: true,
       sortOrder: [{ id: 'a', setVideoId: 'A' }],
@@ -360,7 +531,8 @@ describe('applySort — post-sort reload', () => {
     });
 
     await WLPanel.applySort();
-    assert.equal(reloaded, true);
+    assert.deepEqual(messages.map(message => message.type), ['REFRESH_PLAYLIST']);
+    assert.equal(reloaded, false);
   });
 
   it('does NOT reload when the order never converged', async () => {
@@ -438,7 +610,10 @@ describe('applySort — post-sort reload', () => {
     let scheduledFn;
 
     const WLPanel = loadPanel({
-      WLPlaylist: { applyOrder: async () => ({ applied: true, waitedMs: 1200 }) },
+      WLPlaylist: {
+        read: async () => [{ id: 'a', setVideoId: 'A', duration: 60 }],
+        applyOrder: async () => ({ applied: true, waitedMs: 1200 }),
+      },
       WLHeadings: {
         boundariesFrom: () => [],
         hashIds: () => 'hash',
@@ -462,6 +637,20 @@ describe('applySort — post-sort reload', () => {
 });
 
 describe('applySort — group map persistence', () => {
+  it('does not send moves when the playlist changed while it was being sorted', async () => {
+    let writes = 0;
+    const { WLPanel, modalCalls } = loadPanelWithStubs({
+      videos: [{ id: 'b', setVideoId: 'B' }],
+      sortOrder: [{ id: 'a', setVideoId: 'A' }],
+      playlistId: 'WL',
+      applyOrder: async () => { writes++; return { applied: true, waitedMs: 0 }; },
+    });
+
+    await WLPanel.applySort();
+    assert.equal(writes, 0);
+    assert.match(modalCalls.showError[0], /playlist changed while it was being sorted/i);
+  });
+
   it('persists the group map before scheduling the reload, and awaits the write', async () => {
     const events = [];
     let persistedMap;
@@ -506,7 +695,10 @@ describe('applySort — group map persistence', () => {
     const headingCalls = [];
 
     const WLPanel = loadPanel({
-      WLPlaylist: { applyOrder: async () => ({ applied: true, waitedMs: 1200 }) },
+      WLPlaylist: {
+        read: async () => [{ id: 'a', setVideoId: 'A', duration: 60 }],
+        applyOrder: async () => ({ applied: true, waitedMs: 1200 }),
+      },
       WLHeadings: {
         boundariesFrom: () => [],
         hashIds: () => 'hash',
@@ -721,6 +913,18 @@ describe('restoreHeadings', () => {
     }
   });
 
+  it('reloads the page when heading restoration finds an invalidated extension context', async () => {
+    let reloads = 0;
+    const WLPanel = loadPanel({
+      location: { ...locationStub, reload() { reloads++; } },
+      WLStorage: {
+        getGroupMap: async () => { throw new Error('Extension context invalidated.'); },
+      },
+    });
+    await WLPanel.restoreHeadings();
+    assert.equal(reloads, 1);
+  });
+
   it('does not throw when clearing a stale group map fails', async () => {
     const originalWarn = console.warn;
     console.warn = () => {};
@@ -801,92 +1005,6 @@ describe('restoreHeadings', () => {
   });
 });
 
-describe('toggleUnwatched', () => {
-  it('sends RESORT with the current playlistId and never triggers a Claude call', async () => {
-    const sent = [];
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [{ id: 'b', setVideoId: 'B', cluster: null, duration: 10, percentWatched: 0 }] }; },
-      toggleOverride: async () => ['v1'],
-      playlistId: 'PL123',
-    });
-
-    await WLPanel.toggleUnwatched('v1');
-
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].type, 'RESORT');
-    assert.equal(sent[0].playlistId, 'PL123');
-    assert.deepEqual(sent[0].overrides, ['v1']);
-    assert.deepEqual(
-      modalCalls.showPreview[0].map(v => v.setVideoId),
-      ['B']
-    );
-  });
-
-  it('surfaces an error via WLModal.showError when RESORT fails', async () => {
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: false, error: 'stale clusters' }),
-      toggleOverride: async () => ['v1'],
-      playlistId: 'PL123',
-    });
-
-    await WLPanel.toggleUnwatched('v1');
-
-    assert.deepEqual(modalCalls.showError, ['stale clusters']);
-  });
-
-  it('a superseded toggle does not call WLModal.showPreview or mutate currentSortOrder', async () => {
-    let resolveResort;
-    let signalReachedResort;
-    const deferredResort = new Promise((resolve) => { resolveResort = resolve; });
-    const reachedResort = new Promise((resolve) => { signalReachedResort = resolve; });
-
-    const staleOrder = [{ id: 'stale', setVideoId: 'STALE' }];
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async (msg) => {
-        if (msg.type === 'RESORT') {
-          signalReachedResort();
-          await deferredResort;
-          return { success: true, sortOrder: [{ id: 'a', setVideoId: 'A', cluster: null, duration: 10, percentWatched: 0 }] };
-        }
-        throw new Error(`unexpected message ${msg.type}`);
-      },
-      toggleOverride: async () => ['v1'],
-      playlistId: 'PL-A',
-      sortOrder: staleOrder,
-    });
-
-    const toggle = WLPanel.toggleUnwatched('v1'); // parks inside the RESORT sendMessage call
-    await reachedResort;
-
-    // Simulate navigating away mid-toggle, exactly what resetForNavigation() does
-    // to the run token.
-    WLPanel._runId++;
-
-    resolveResort(); // let the stale RESORT resolve now that a newer session owns the token
-    await toggle;
-
-    assert.deepEqual(modalCalls.showPreview, [], 'a superseded toggle must not render into a newer session');
-    assert.deepEqual(WLPanel.currentSortOrder, staleOrder, 'a superseded toggle must not overwrite currentSortOrder');
-  });
-
-  it('shows an error and does not throw when sendMessage rejects', async () => {
-    // toggleUnwatched() was the only orchestration method without a
-    // try/catch, and the modal invokes it fire-and-forget — a rejection
-    // (e.g. "Extension context invalidated" after an extension reload) would
-    // otherwise be an unhandled rejection with the modal stuck on
-    // "Re-sorting..." forever.
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => { throw new Error('Extension context invalidated'); },
-      toggleOverride: async () => ['v1'],
-      playlistId: 'PL123',
-    });
-
-    await assert.doesNotReject(() => WLPanel.toggleUnwatched('v1'));
-
-    assert.deepEqual(modalCalls.showError, ['Extension context invalidated']);
-  });
-});
-
 /**
  * Minimal document stub for loading content/modal.js directly — same shape as
  * documentStub above (body/createElement/querySelector), just stateful enough
@@ -912,120 +1030,6 @@ describe('mountTrigger return value', () => {
 
     assert.equal(modal.mountTrigger({ onOpen: () => created.push(1) }), true);
     assert.equal(modal.mountTrigger({ onOpen: () => created.push(1) }), false, 'second call must not create a duplicate');
-  });
-});
-
-describe('sort options plumbing', () => {
-  const OPTS = { withinGroup: 'title', inProgress: 'within', groupOrder: 'alpha' };
-
-  it('runSort passes the options ANALYZE used to the preview and remembers them', async () => {
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true, sortOrder: [], sortOptions: OPTS }),
-      enrich: async () => {},
-      videos: [{ id: 'a', setVideoId: 'A', duration: 60, percentWatched: 0 }],
-    });
-
-    await WLPanel.runSort('ai');
-
-    assert.deepEqual({ ...modalCalls.showPreviewOptions[0] }, OPTS);
-    assert.deepEqual({ ...WLPanel.currentSortOptions }, OPTS);
-  });
-
-  it('runSort in duration mode shows the preview without an options row', async () => {
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true, sortOrder: [] }),
-      enrich: async () => {},
-      videos: [{ id: 'a', setVideoId: 'A', duration: 60, percentWatched: 0 }],
-    });
-
-    await WLPanel.runSort('duration');
-
-    assert.equal(modalCalls.showPreviewOptions[0], null);
-  });
-
-  it('changeSortOptions sends RESORT with sortOptions and no overrides key, then persists what came back', async () => {
-    const sent = [];
-    const saved = [];
-    const echoed = { ...OPTS, groupOrder: 'size' };
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [{ id: 'a', setVideoId: 'A' }], sortOptions: echoed }; },
-      setSortOptions: async (opts) => { saved.push(opts); },
-      playlistId: 'PL1',
-      sortOptions: OPTS,
-    });
-
-    await WLPanel.changeSortOptions({ ...OPTS, groupOrder: 'size' });
-
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].type, 'RESORT');
-    assert.equal(sent[0].playlistId, 'PL1');
-    assert.deepEqual({ ...sent[0].sortOptions }, echoed);
-    assert.equal('overrides' in sent[0], false, 'must not clobber the stored treat-as-unwatched list');
-    assert.deepEqual(modalCalls.showPreview[0].map(v => v.setVideoId), ['A']);
-    assert.deepEqual({ ...modalCalls.showPreviewOptions[0] }, echoed);
-    assert.deepEqual(saved.map(o => ({ ...o })), [echoed]);
-    assert.deepEqual({ ...WLPanel.currentSortOptions }, echoed);
-  });
-
-  it('changeSortOptions surfaces a RESORT failure and saves nothing', async () => {
-    const saved = [];
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: false, error: 'stale' }),
-      setSortOptions: async (opts) => { saved.push(opts); },
-      playlistId: 'PL1',
-    });
-
-    await WLPanel.changeSortOptions(OPTS);
-
-    assert.deepEqual(modalCalls.showError, ['stale']);
-    assert.deepEqual(saved, []);
-  });
-
-  it('changeSortOptions still shows the preview when persisting fails', async () => {
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true, sortOrder: [], sortOptions: OPTS }),
-      setSortOptions: async () => { throw new Error('quota'); },
-      playlistId: 'PL1',
-    });
-
-    await assert.doesNotReject(() => WLPanel.changeSortOptions(OPTS));
-
-    assert.equal(modalCalls.showPreview.length, 1);
-    assert.deepEqual(modalCalls.showError, []);
-  });
-
-  it('a superseded changeSortOptions neither renders nor saves', async () => {
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    const saved = [];
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => { await gate; return { success: true, sortOrder: [], sortOptions: OPTS }; },
-      setSortOptions: async (opts) => { saved.push(opts); },
-      playlistId: 'PL1',
-    });
-
-    const pending = WLPanel.changeSortOptions(OPTS);
-    WLPanel._runId++;
-    release();
-    await pending;
-
-    assert.deepEqual(modalCalls.showPreview, []);
-    assert.deepEqual(saved, []);
-  });
-
-  it('toggleUnwatched carries the current sort options so the toggle keeps the chosen layout', async () => {
-    const sent = [];
-    const { WLPanel } = loadPanelWithStubs({
-      sendMessage: async (msg) => { sent.push(msg); return { success: true, sortOrder: [], sortOptions: OPTS }; },
-      toggleOverride: async () => ['v1'],
-      playlistId: 'PL1',
-      sortOptions: OPTS,
-    });
-
-    await WLPanel.toggleUnwatched('v1');
-
-    assert.deepEqual(sent[0].overrides, ['v1']);
-    assert.deepEqual({ ...sent[0].sortOptions }, OPTS);
   });
 });
 
@@ -1059,8 +1063,7 @@ describe('headings toggle', () => {
         close() {},
         open() {},
         showBusy() {},
-        showPreview() {},
-        showError() {},
+          showError() {},
         setStatus() {},
       },
       ...extra,
@@ -1142,224 +1145,15 @@ describe('headings toggle', () => {
 
 });
 
-describe('undo', () => {
-  const order = [{ id: 'a', setVideoId: 'A' }, { id: 'b', setVideoId: 'B' }];
-  const read = [{ id: 'b', setVideoId: 'B' }, { id: 'a', setVideoId: 'A' }];
-
-  it('applySort stores the order read right before the write, after the Manual switch', async () => {
-    const saved = [];
-    const events = [];
-    const { WLPanel } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true }),
-      ensureManual: async () => { events.push('ensureManual'); return 'switched'; },
-      videos: read,
-      applyOrder: async () => { events.push('applyOrder'); return { applied: true, waitedMs: 1 }; },
-      setUndo: async (state) => { saved.push({ ...state, previous: [...state.previous], current: [...state.current] }); },
-      reload: () => {},
-      runTimers: true,
-      sortOrder: order,
-      playlistId: 'WL',
-    });
-    await WLPanel.applySort();
-    assert.equal(saved.length, 1);
-    assert.deepEqual(saved[0].previous, ['B', 'A']);
-    assert.deepEqual(saved[0].current, ['A', 'B']);
-    assert.equal(saved[0].playlistId, 'WL');
-    assert.deepEqual(events, ['ensureManual', 'applyOrder']);
-  });
-
-  it('applySort clears the undo state when the write never reads back', async () => {
-    const saved = [];
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true }),
-      videos: read,
-      applyOrder: async () => ({ applied: false, waitedMs: 10000 }),
-      setUndo: async (state) => { saved.push({ ...state }); },
-      sortOrder: order,
-      playlistId: 'WL',
-    });
-    await WLPanel.applySort();
-    assert.deepEqual(saved, [{}], 'an older undo record would restore the wrong order');
-    assert.equal(modalCalls.showError.length, 1);
-  });
-
-  it('applySort clears the undo state when the previous order could not be read', async () => {
-    const originalWarn = console.warn;
-    console.warn = () => {};
-    try {
-      const saved = [];
-      const { WLPanel } = loadPanelWithStubs({
-        sendMessage: async () => ({ success: true }),
-        ensureManual: async () => 'switched',
-        applyOrder: async () => ({ applied: true, waitedMs: 1 }),
-        setUndo: async (state) => { saved.push({ ...state }); },
-        reload: () => {},
-        runTimers: true,
-        sortOrder: order,
-        playlistId: 'WL',
-      });
-      // videos undefined → WLPlaylist.read resolves undefined → .map throws
-      await WLPanel.applySort();
-      assert.deepEqual(saved, [{}]);
-    } finally {
-      console.warn = originalWarn;
-    }
-  });
-
-  it('openModal offers Undo only for the playlist the undo state belongs to', async () => {
-    const opened = [];
-    const load = (undo) => loadPanel({
-      WLStorage: { getGroupMap: async () => ({}), setGroupMap: async () => {}, getUndo: async () => undo, setUndo: async () => {} },
-      WLModal: {
-        mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle() {}, verifyTrigger() { return { present: false }; },
-        close() {}, open(handlers, options) { opened.push(options.canUndo); }, showBusy() {}, showPreview() {}, showError() {}, setStatus() {},
-      },
-    });
-    await load({ playlistId: 'WL', previous: ['A'], current: ['A'] }).openModal();
-    await load({ playlistId: 'PLother', previous: ['A'], current: ['A'] }).openModal();
-    await load({}).openModal();
-    assert.deepEqual(opened, [true, false, false]);
-  });
-
-  it('openModal offers Clear headings whenever headings are stored, shown or hidden', async () => {
-    const opened = [];
+describe('removed Undo control', () => {
+  it('opens without an Undo handler', async () => {
     const WLPanel = loadPanel({
       WLModal: {
         mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle() {}, verifyTrigger() { return { present: false }; },
-        close() {}, open(handlers, options) { opened.push(options.hasHeadings); }, showBusy() {}, showPreview() {}, showError() {}, setStatus() {},
+        close() {}, open(handlers) { assert.equal(handlers.onUndo, undefined); },
       },
     });
-    await WLPanel.openModal();
-    WLPanel._headingsState = 'shown';
-    await WLPanel.openModal();
-    WLPanel._headingsState = 'hidden';
-    await WLPanel.openModal();
-    assert.deepEqual(opened, [false, true, true]);
-  });
-
-  it('clearHeadings drops the headings, the chip and the stored map, then closes the dialog', async () => {
-    const calls = { clear: 0, saved: [], toggle: [], closed: 0 };
-    const WLPanel = loadPanel({
-      WLStorage: { getGroupMap: async () => ({}), setGroupMap: async (m) => { calls.saved.push({ ...m }); }, getUndo: async () => ({}), setUndo: async () => {} },
-      WLHeadings: { boundariesFrom: () => [], hashIds: () => '', watch() {}, stop() {}, clear: () => { calls.clear++; } },
-      WLModal: {
-        mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle(state) { calls.toggle.push(state); }, verifyTrigger() { return { present: false }; },
-        close() { calls.closed++; }, open() {}, showBusy() {}, showPreview() {}, showError() {}, setStatus() {},
-      },
-    });
-    WLPanel._headingsState = 'shown';
-    const clears = calls.clear;
-    WLPanel.clearHeadings();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.equal(calls.clear, clears + 1);
-    assert.equal(WLPanel._headingsState, null);
-    assert.equal(calls.toggle.at(-1), null);
-    assert.deepEqual(calls.saved.at(-1), {});
-    assert.ok(calls.closed >= 1);
-  });
-
-  it('openModal does not open after the session changed during the storage read', async () => {
-    let opened = 0;
-    const WLPanel = loadPanel({
-      WLStorage: {
-        getGroupMap: async () => ({}), setGroupMap: async () => {}, setUndo: async () => {},
-        getUndo: async () => { WLPanel._runId++; return {}; },
-      },
-      WLModal: {
-        mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle() {}, verifyTrigger() { return { present: false }; },
-        close() {}, open() { opened++; }, showBusy() {}, showPreview() {}, showError() {}, setStatus() {},
-      },
-    });
-    await WLPanel.openModal();
-    assert.equal(opened, 0);
-  });
-
-  it('undoSort writes the stored previous order, then clears headings and the undo state', async () => {
-    const writes = [];
-    const cleared = { undo: [], map: [] };
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true }),
-      ensureManual: async () => 'manual',
-      videos: order,
-      applyOrder: async (playlistId, ordered) => { writes.push([...ordered]); return { applied: true, waitedMs: 1 }; },
-      getUndo: async () => ({ playlistId: 'WL', previous: ['B', 'A'], current: ['A', 'B'] }),
-      setUndo: async (state) => { cleared.undo.push({ ...state }); },
-      setGroupMap: async (map) => { cleared.map.push({ ...map }); },
-      reload: () => {},
-      runTimers: true,
-    });
-    await WLPanel.undoSort();
-    assert.deepEqual(writes, [['B', 'A']]);
-    assert.deepEqual(cleared.map, [{}]);
-    assert.deepEqual(cleared.undo, [{}]);
-    assert.ok(modalCalls.showBusy.some(t => t.startsWith('Sort complete')));
-    assert.equal(modalCalls.showError.length, 0);
-  });
-
-  it('undoSort refuses when the playlist was reordered by hand since the sort', async () => {
-    let wrote = false;
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true }),
-      videos: read, // B, A — same entries as `current`, different order
-      applyOrder: async () => { wrote = true; return { applied: true, waitedMs: 1 }; },
-      getUndo: async () => ({ playlistId: 'WL', previous: ['B', 'A'], current: ['A', 'B'] }),
-    });
-    await WLPanel.undoSort();
-    assert.equal(wrote, false, 'a hand reorder is work Undo must not discard');
-    assert.match(modalCalls.showError[0], /changed since/);
-  });
-
-  it('undoSort refuses when the playlist entries changed since the sort, and drops the state', async () => {
-    let wrote = false;
-    const cleared = [];
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true }),
-      videos: [{ id: 'a', setVideoId: 'A' }, { id: 'c', setVideoId: 'C' }],
-      applyOrder: async () => { wrote = true; return { applied: true, waitedMs: 1 }; },
-      getUndo: async () => ({ playlistId: 'WL', previous: ['B', 'A'], current: ['A', 'B'] }),
-      setUndo: async (state) => { cleared.push({ ...state }); },
-    });
-    await WLPanel.undoSort();
-    assert.equal(wrote, false);
-    assert.deepEqual(cleared, [{}]);
-    assert.match(modalCalls.showError[0], /changed since/);
-  });
-
-  it('undoSort reports when nothing is stored for this playlist', async () => {
-    let wrote = false;
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true }),
-      videos: order,
-      applyOrder: async () => { wrote = true; return { applied: true, waitedMs: 1 }; },
-      getUndo: async () => ({ playlistId: 'PLother', previous: ['B', 'A'] }),
-    });
-    await WLPanel.undoSort();
-    assert.equal(wrote, false);
-    assert.match(modalCalls.showError[0], /Nothing to undo/);
-  });
-
-  it('undoSort abandons the write when the session changes during the read', async () => {
-    let wrote = false;
-    const { WLPanel } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true }),
-      applyOrder: async () => { wrote = true; return { applied: true, waitedMs: 1 }; },
-      getUndo: async () => { WLPanel._runId++; return { playlistId: 'WL', previous: ['A'] }; },
-      videos: [{ id: 'a', setVideoId: 'A' }],
-    });
-    await WLPanel.undoSort();
-    assert.equal(wrote, false);
-  });
-
-  it('undoSort names Manual sort when the restored order never appears', async () => {
-    const { WLPanel, modalCalls } = loadPanelWithStubs({
-      sendMessage: async () => ({ success: true }),
-      ensureManual: async () => 'failed',
-      videos: order,
-      applyOrder: async () => ({ applied: false, waitedMs: 10000 }),
-      getUndo: async () => ({ playlistId: 'WL', previous: ['B', 'A'], current: ['A', 'B'] }),
-    });
-    await WLPanel.undoSort();
-    assert.match(modalCalls.showError[0], /Manual/);
+    WLPanel.openModal();
   });
 });
 
@@ -1376,13 +1170,13 @@ describe('view sort change drops the headings', () => {
     const calls = { watch: 0, clear: 0, saved: [], toggle: [] };
     const chip = { label: chipLabel };
     const WLPanel = loadPanel({
-      WLStorage: { getGroupMap: async () => map, setGroupMap: async (next) => { calls.saved.push({ ...next }); }, getUndo: async () => ({}), setUndo: async () => {} },
+      WLStorage: { getGroupMap: async () => map, setGroupMap: async (next) => { calls.saved.push({ ...next }); } },
       WLPlaylist: { read: async () => [{ id: 'a' }] },
       WLViewSort: { ensureManual: async () => 'manual', current: () => chip.label },
       WLHeadings: { boundariesFrom: () => [], hashIds: () => 'match', watch: () => { calls.watch++; }, stop() {}, clear: () => { calls.clear++; } },
       WLModal: {
         mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle(state) { calls.toggle.push(state); }, verifyTrigger() { return { present: false }; },
-        close() {}, open() {}, showBusy() {}, showPreview() {}, showError() {}, setStatus() {},
+        close() {}, open() {}, showBusy() {}, showError() {}, setStatus() {},
       },
     });
     return { WLPanel, calls, chip };
@@ -1554,5 +1348,40 @@ describe('applySort — Manual view sort', () => {
     });
     await WLPanel.applySort();
     assert.equal(applied, false, 'a superseded session must not write to the playlist');
+  });
+});
+
+describe('background reply and SPA navigation guards', () => {
+  it('shows a clear error when sendMessage resolves to undefined', async () => {
+    const { WLPanel, modalCalls } = loadPanelWithStubs({
+      sendMessage: async () => undefined,
+      enrich: async () => {},
+      videos: [{ id: 'a', setVideoId: 'A', duration: 60, percentWatched: 0 }],
+    });
+    await WLPanel.runSort('duration');
+    assert.equal(modalCalls.showError.length, 1);
+    assert.match(modalCalls.showError[0], /background script/i);
+  });
+
+  it('removes triggers when navigating between two playlists in the SPA', () => {
+    let removed = 0;
+    const listeners = {};
+    const loc = { href: 'https://www.youtube.com/playlist?list=PLA', pathname: '/playlist', search: '?list=PLA' };
+    loadPanel({
+      location: loc,
+      window: { addEventListener: (ev, fn) => { listeners[ev] = fn; } },
+      WLModal: {
+        mountTrigger() {},
+        removeTrigger() { removed++; },
+        syncHeadingsToggle() {},
+        verifyTrigger() { return { present: false }; },
+        close() {}, open() {}, showBusy() {}, showError() {}, setStatus() {},
+      },
+    });
+    const before = removed;
+    loc.href = 'https://www.youtube.com/playlist?list=PLB';
+    loc.search = '?list=PLB';
+    listeners['yt-navigate-finish']();
+    assert.equal(removed, before + 1);
   });
 });

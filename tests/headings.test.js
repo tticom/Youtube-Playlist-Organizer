@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadGlobal } from './helpers/load-global.js';
-import { buildSortOrder } from '../lib/sort.js';
+import { buildPromptSortOrder } from '../lib/sort.js';
 
 // Load the real SELECTORS — headings.js reads SELECTORS.PLAYLIST_ITEMS/VIDEO_LINK
 // as a bare global (set by content/selectors.js in the real content-script context).
@@ -48,14 +48,6 @@ describe('WLHeadings.boundariesFrom', () => {
       'an overridden video (inProgress false) counts in full whatever its percentage');
   });
 
-  it('treats a null cluster as started even without the inProgress flag (legacy sortState)', () => {
-    const boundaries = load().boundariesFrom([
-      video({ id: 'a', cluster: null, duration: 1000, percentWatched: 90 }),
-      video({ id: 'b', cluster: null, duration: 200, percentWatched: 50 }),
-    ]);
-    assert.equal(boundaries[0].remaining, 200);
-  });
-
   it('ignores videos with no numeric duration in the total but still counts them', () => {
     const boundaries = load().boundariesFrom([
       video({ id: 'a', cluster: 'Music', duration: 120 }),
@@ -73,12 +65,6 @@ describe('WLHeadings.boundariesFrom', () => {
       video({ id: 'c', cluster: 'Music' }),
     ]);
     assert.equal(boundaries[0].count, 3);
-  });
-
-  it('labels the null cluster as in progress', () => {
-    const headings = load();
-    const boundaries = headings.boundariesFrom([video({ id: 'a', cluster: null })]);
-    assert.equal(boundaries[0].name, headings.IN_PROGRESS_LABEL);
   });
 
   it('emits a fresh boundary when a group name recurs non-consecutively', () => {
@@ -100,7 +86,7 @@ describe('WLHeadings.boundariesFrom', () => {
   });
 
   it('returns an empty array for duration-mode videos (no cluster property at all)', () => {
-    // buildDurationSortOrder (lib/sort.js) returns videos with no `cluster` key
+    // buildSimpleSortOrder (lib/sort.js) returns videos with no `cluster` key
     // at all — not even `cluster: undefined`. Regression: this used to produce
     // a boundary named the string "undefined", which rendered a nameless
     // heading bar and, because _headingFor()'s lookup could never match it,
@@ -128,18 +114,6 @@ describe('WLHeadings.formatTotal', () => {
       assert.equal(load().formatTotal(seconds), expected);
     });
   }
-});
-
-describe('WLHeadings.IN_PROGRESS_LABEL constant drift', () => {
-  it('matches WLModal.IN_PROGRESS_LABEL byte-for-byte', () => {
-    // Critical 1 was caused by exactly this seam: the two modules each define
-    // their own copy of this label independently, and headings.js's copy of
-    // the *logic* (not just the string) fell out of sync with modal.js's. This
-    // guards the constant so at least that half of the seam can't drift silently.
-    const WLHeadings = load();
-    const WLModal = loadGlobal('content/modal.js', 'WLModal', { document: undefined });
-    assert.equal(WLHeadings.IN_PROGRESS_LABEL, WLModal.IN_PROGRESS_LABEL);
-  });
 });
 
 describe('WLHeadings.hashIds', () => {
@@ -378,6 +352,21 @@ describe('WLHeadings.inject', () => {
     assertChildListIsPureItems();
   });
 
+  it('skips playlist items inside hidden cached SPA pages', () => {
+    const { document, container, allHeadings } = fakePlaylist(['a']);
+    const hiddenItem = container.children[0];
+    hiddenItem.closest = () => ({});
+    hiddenItem.getClientRects = () => [];
+    const headings = loadGlobal('content/headings.js', 'WLHeadings', {
+      document, SELECTORS, MutationObserver: class { observe() {} disconnect() {} },
+    });
+
+    const placed = headings.inject([{ videoId: 'a', name: 'Music', count: 1 }]);
+
+    assert.equal(placed, 0);
+    assert.equal(allHeadings().length, 0);
+  });
+
   it('skips a group whose first video is not yet in the DOM (not loaded yet)', () => {
     const { document } = fakePlaylist(['a']);
     const headings = loadGlobal('content/headings.js', 'WLHeadings', {
@@ -406,22 +395,6 @@ describe('WLHeadings.inject', () => {
     assert.equal(heading.children[1].children.length, 1, 'a group map stored without remaining gets no total');
   });
 
-  it('draws the in-progress heading as a plain label, no icon and no typed glyph', () => {
-    const { document, headingIn } = fakePlaylist(['a']);
-    const headings = loadGlobal('content/headings.js', 'WLHeadings', {
-      document, SELECTORS, MutationObserver: class { observe() {} disconnect() {} },
-    });
-
-    headings.inject([{ videoId: 'a', name: headings.IN_PROGRESS_LABEL, count: 1 }]);
-
-    const heading = headingIn(0);
-    assert.equal(heading.className, 'wl-playlist-heading wl-in-progress');
-    assert.ok(!heading.innerHTML, 'no markup precedes the label');
-    assert.equal(heading.children[0].className, 'wl-heading-label');
-    assert.equal(heading.children[0].textContent, 'In progress');
-    assert.equal(heading.getAttribute('data-wl-heading'), 'In progress');
-  });
-
   it('stacks count and total in one meta line under the label', () => {
     const { document, headingIn } = fakePlaylist(['a']);
     const headings = loadGlobal('content/headings.js', 'WLHeadings', {
@@ -445,6 +418,42 @@ describe('WLHeadings.inject', () => {
     headings.inject([{ videoId: 'a', name: 'Music', count: 1, remaining: 0 }]);
 
     assert.equal(headingIn(0).children[1].children.length, 1);
+  });
+});
+
+describe('WLHeadings.inject never fights itself', () => {
+  const loadWith = (document) => loadGlobal('content/headings.js', 'WLHeadings', {
+    document, SELECTORS, MutationObserver: class { observe() {} disconnect() {} },
+  });
+  const countMoves = (container) => {
+    const moves = { count: 0 };
+    for (const item of container.children) {
+      const insert = item.insertBefore.bind(item);
+      item.insertBefore = (...args) => { moves.count++; return insert(...args); };
+    }
+    return moves;
+  };
+
+  it('ignores a group whose first video has no id', () => {
+    const { document, container, allHeadings } = fakePlaylist(['a']);
+    const headings = loadWith(document);
+    const boundaries = [{ videoId: 'a', name: 'Music', count: 1 }, { videoId: '', name: 'Unavailable', count: 1 }];
+    headings.inject(boundaries);
+    const moves = countMoves(container);
+    headings.inject(boundaries);
+    assert.equal(allHeadings().length, 1);
+    assert.equal(moves.count, 0);
+  });
+
+  it('gives two groups with the same name a heading each, and leaves them alone', () => {
+    const { document, container, allHeadings } = fakePlaylist(['a', 'b']);
+    const headings = loadWith(document);
+    const boundaries = [{ videoId: 'a', name: 'Unavailable', count: 1 }, { videoId: 'b', name: 'Unavailable', count: 1 }];
+    headings.inject(boundaries);
+    const moves = countMoves(container);
+    headings.inject(boundaries);
+    assert.equal(allHeadings().length, 2);
+    assert.equal(moves.count, 0);
   });
 });
 
@@ -712,23 +721,14 @@ describe('WLHeadings.inject drift repair', () => {
 });
 
 describe('WLHeadings.boundariesFrom against real sort output', () => {
-  // With inProgress 'within' the sorter emits no null cluster, so no In Progress
-  // heading must appear and started videos count toward their group.
   const clusters = { clusters: [{ name: 'Music', videoIds: ['a', 'b'] }] };
   const videos = [
     { id: 'a', title: 'A', duration: 600, percentWatched: 50, unavailable: false },
     { id: 'b', title: 'B', duration: 600, percentWatched: 0, unavailable: false },
   ];
 
-  it('emits an In Progress heading only for the top option', () => {
-    const headings = load();
-    const top = headings.boundariesFrom(buildSortOrder(videos, clusters, [], undefined, { inProgress: 'top' }));
-    assert.deepEqual([...top].map(b => ({ ...b })), [
-      { videoId: 'a', name: headings.IN_PROGRESS_LABEL, count: 1, remaining: 300 },
-      { videoId: 'b', name: 'Music', count: 1, remaining: 600 },
-    ]);
-
-    const within = headings.boundariesFrom(buildSortOrder(videos, clusters, [], undefined, { inProgress: 'within' }));
-    assert.deepEqual([...within].map(b => ({ ...b })), [{ videoId: 'a', name: 'Music', count: 2, remaining: 900 }]);
+  it('counts started videos toward their group, less the watched part', () => {
+    const boundaries = load().boundariesFrom(buildPromptSortOrder(videos, clusters));
+    assert.deepEqual([...boundaries].map(b => ({ ...b })), [{ videoId: 'a', name: 'Music', count: 2, remaining: 900 }]);
   });
 });

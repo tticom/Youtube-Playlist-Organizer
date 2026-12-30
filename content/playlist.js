@@ -6,11 +6,48 @@ const WLPlaylist = {
     return playlistId === 'WL' ? 'VLWL' : `VL${playlistId}`;
   },
 
-  /** First text run anywhere under `field`, or null. */
+  playlistIdFromInput(input) {
+    const value = String(input || '').trim();
+    if (!value) throw new Error('Enter a destination playlist URL or ID.');
+    let id = value;
+    if (/^https?:\/\//i.test(value)) {
+      const url = new URL(value);
+      if (!['youtube.com', 'www.youtube.com', 'music.youtube.com'].includes(url.hostname)) {
+        throw new Error('Use a YouTube playlist URL.');
+      }
+      id = url.searchParams.get('list') || '';
+    }
+    if (!/^[A-Za-z0-9_-]{10,}$/.test(id) || id === 'WL') {
+      throw new Error('Enter a valid destination playlist URL or ID.');
+    }
+    return id;
+  },
+
+  /** A private playlist is visible only to its owner in the signed-in session. */
+  async privateTarget(playlistId) {
+    const page = await WLInnerTube.call('browse', { browseId: this.browseIdFor(playlistId) });
+    const header = page?.header?.playlistHeaderRenderer || {};
+    const sidebar = page?.sidebar?.playlistSidebarRenderer?.items || [];
+    const primary = sidebar.find(item => item.playlistSidebarPrimaryInfoRenderer)?.playlistSidebarPrimaryInfoRenderer || {};
+    const privacy = header.privacy;
+    const selected = WLInnerTube.findAll(header.privacyForm || primary.privacyForm || {}, 'privacyDropdownItemRenderer')
+      .find(item => item.isSelected)?.icon?.iconType;
+    const badges = WLInnerTube.findAll(primary.badges || [], 'metadataBadgeRenderer');
+    const privateBadge = badges.some(badge => String(badge.label || '').toLowerCase() === 'private');
+    if (privacy !== 'PRIVATE' && selected !== 'PRIVACY_PRIVATE' && !privateBadge) {
+      throw new Error('The destination could not be verified as a private playlist on this account. Open your private playlist and copy its URL.');
+    }
+    return { id: playlistId, title: this._text(header.title || primary.title) || playlistId };
+  },
+
+  /** First text run or simpleText anywhere under `field`, or null. */
   _text(field) {
     if (!field) return null;
+    if (typeof field === 'string') return field;
     const runs = WLInnerTube.findAll(field, 'text');
-    return runs.length ? String(runs[0]) : null;
+    if (runs.length) return String(runs[0]);
+    const simple = WLInnerTube.findAll(field, 'simpleText');
+    return simple.length ? String(simple[0]) : null;
   },
 
   /**
@@ -42,9 +79,7 @@ const WLPlaylist = {
     };
   },
 
-  async read(playlistId) {
-    const pages = await WLInnerTube.pageAll({ browseId: this.browseIdFor(playlistId) });
-
+  _videosFromPages(pages) {
     const videos = [];
     const seen = new Set();
 
@@ -59,31 +94,128 @@ const WLPlaylist = {
     return videos;
   },
 
-  /**
-   * Chain each entry after its predecessor. Every action MUST carry an anchor —
-   * an action with neither predecessor nor successor is a silent no-op that
-   * still returns STATUS_SUCCEEDED.
-   */
-  buildMoveActions(ordered) {
-    if (ordered.length < 2) return [];
+  async read(playlistId, options = {}) {
+    const { maxPages, shouldContinue } = options;
+    const body = { browseId: this.browseIdFor(playlistId) };
+    const pages = maxPages !== undefined || shouldContinue
+      ? await WLInnerTube.pageAll(body, maxPages, shouldContinue)
+      : await WLInnerTube.pageAll(body);
 
-    return ordered.map((setVideoId, index) =>
-      index === 0
-        ? {
-            action: 'ACTION_MOVE_VIDEO_BEFORE',
-            setVideoId,
-            movedSetVideoIdSuccessor: ordered[1],
-          }
-        : {
-            action: 'ACTION_MOVE_VIDEO_AFTER',
-            setVideoId,
-            movedSetVideoIdPredecessor: ordered[index - 1],
-          }
-    );
+    return this._videosFromPages(pages);
   },
 
-  async _currentOrder(playlistId) {
-    const videos = await this.read(playlistId);
+  /** Keep the first occurrence of each video ID in the playlist's current order. */
+  duplicateEntries(videos) {
+    const firstById = new Map();
+    const duplicates = [];
+    for (const video of videos) {
+      if (!video.id || !video.setVideoId) continue;
+      if (firstById.has(video.id)) {
+        duplicates.push({ ...video, keptSetVideoId: firstById.get(video.id) });
+      } else {
+        firstById.set(video.id, video.setVideoId);
+      }
+    }
+    return duplicates;
+  },
+
+  copyCandidates(source, target) {
+    const known = new Set(target.map(video => video.id).filter(Boolean));
+    const copy = [];
+    let unavailable = 0;
+    let alreadyPresent = 0;
+    for (const video of source) {
+      if (video.unavailable || !video.id) { unavailable++; continue; }
+      if (known.has(video.id)) { alreadyPresent++; continue; }
+      known.add(video.id);
+      copy.push(video);
+    }
+    return { copy, unavailable, alreadyPresent };
+  },
+
+  /** Add in bounded batches, preserving source order. A failed batch stops writes. */
+  async addEntries(playlistId, videos, { batchSize = 25, onProgress = () => {} } = {}) {
+    let added = 0;
+    for (let index = 0; index < videos.length; index += batchSize) {
+      const batch = videos.slice(index, index + batchSize);
+      const actions = batch.map(video => ({ action: 'ACTION_ADD_VIDEO', addedVideoId: video.id }));
+      const result = await WLInnerTube.call('browse/edit_playlist', { playlistId, actions });
+      const statuses = WLInnerTube.findAll(result?.playlistEditResults || [], 'status');
+      const confirmed = result?.status === 'STATUS_SUCCEEDED' ||
+        (statuses.length === batch.length && statuses.every(status => status === 'STATUS_SUCCEEDED'));
+      if (!confirmed || (result?.status && result.status !== 'STATUS_SUCCEEDED') ||
+          statuses.some(status => status !== 'STATUS_SUCCEEDED')) {
+        throw new Error(`YouTube did not confirm the copy after ${added} of ${videos.length} videos. Check the destination before retrying.`);
+      }
+      added += batch.length;
+      onProgress(added, videos.length);
+    }
+    return added;
+  },
+
+  async verifyAdded(playlistId, videos, { timeoutMs = 15000, intervalMs = 800 } = {}) {
+    const expected = new Set(videos.map(video => video.id));
+    const started = Date.now();
+    do {
+      const current = await this.read(playlistId);
+      const present = new Set(current.map(video => video.id));
+      const missing = [...expected].filter(id => !present.has(id));
+      if (missing.length === 0 || Date.now() - started >= timeoutMs) return missing;
+      await new Promise(resolve => setTimeout(resolve, intervalMs));
+    } while (true);
+  },
+
+  /** Remove only the specified playlist occurrences in one edit request. */
+  async removeEntries(playlistId, setVideoIds) {
+    if (setVideoIds.length === 0) return;
+    const actions = setVideoIds.map(setVideoId => ({ action: 'ACTION_REMOVE_VIDEO', setVideoId }));
+    const result = await WLInnerTube.call('browse/edit_playlist', { playlistId, actions });
+    if (result?.status !== 'STATUS_SUCCEEDED') {
+      throw new Error(`Playlist removal failed (${result?.status || 'no success status'})`);
+    }
+  },
+
+  /** Plan only moves that change the current order, simulating each one. */
+  buildMoveActions(ordered, current) {
+    if (ordered.length < 2) return [];
+    if (!Array.isArray(current) || current.length !== ordered.length ||
+        new Set(current).size !== ordered.length ||
+        ordered.some(id => !current.includes(id))) {
+      throw new Error('Playlist entries changed before the reorder. Sort it again.');
+    }
+    const simulated = [...current];
+    const actions = [];
+    for (let index = 0; index < ordered.length; index++) {
+      const setVideoId = ordered[index];
+      if (simulated[index] === setVideoId) continue;
+      const from = simulated.indexOf(setVideoId);
+      if (index === 0) {
+        actions.push({ action: 'ACTION_MOVE_VIDEO_BEFORE', setVideoId,
+          movedSetVideoIdSuccessor: simulated[0] });
+      } else {
+        actions.push({ action: 'ACTION_MOVE_VIDEO_AFTER', setVideoId,
+          movedSetVideoIdPredecessor: ordered[index - 1] });
+      }
+      simulated.splice(from, 1);
+      simulated.splice(index, 0, setVideoId);
+    }
+    if (simulated.some((id, index) => id !== ordered[index])) {
+      throw new Error('Could not plan a safe playlist reorder.');
+    }
+    return actions;
+  },
+
+  async _currentOrder(playlistId, ordered) {
+    // Stop paging early during polling as soon as the already-fetched prefix
+    // disagrees with the expected order, avoiding redundant continuation calls.
+    const shouldContinue = ordered
+      ? (pages) => {
+          const prefix = this._videosFromPages(pages);
+          if (prefix.length > ordered.length) return false;
+          return prefix.every((v, i) => v.setVideoId === ordered[i]);
+        }
+      : undefined;
+    const videos = await this.read(playlistId, shouldContinue ? { shouldContinue } : {});
     return videos.map(v => v.setVideoId);
   },
 
@@ -91,17 +223,22 @@ const WLPlaylist = {
    * Apply an order in one call, then poll until it is visible.
    * Reads are cached server-side, so an immediate read returns stale data.
    */
-  async applyOrder(playlistId, ordered, { timeoutMs = 10000, intervalMs = 800 } = {}) {
-    const actions = this.buildMoveActions(ordered);
+  async applyOrder(playlistId, ordered, { currentOrder, timeoutMs = 15000, intervalMs = 800 } = {}) {
+    if (ordered.length < 2) return { applied: true, waitedMs: 0 };
+    const current = currentOrder ?? await this._currentOrder(playlistId);
+    const actions = this.buildMoveActions(ordered, current);
     if (actions.length === 0) return { applied: true, waitedMs: 0 };
 
-    await WLInnerTube.call('browse/edit_playlist', { playlistId, actions });
+    const editResult = await WLInnerTube.call('browse/edit_playlist', { playlistId, actions });
+    if (editResult?.status && editResult.status !== 'STATUS_SUCCEEDED') {
+      throw new Error(`Playlist edit failed (${editResult.status})`);
+    }
 
     const target = ordered.join(',');
     const started = Date.now();
 
     while (Date.now() - started < timeoutMs) {
-      const current = await this._currentOrder(playlistId);
+      const current = await this._currentOrder(playlistId, ordered);
       if (current.join(',') === target) {
         return { applied: true, waitedMs: Date.now() - started };
       }

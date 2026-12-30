@@ -33,6 +33,11 @@ describe('WLEnrich.extract', () => {
     assert.equal(category, null);
     assert.equal(description, null);
   });
+
+  it('extracts the upload date, falling back to publication date', () => {
+    assert.equal(load().extract(playerResponse({ micro: { uploadDate: '2024-03-02' } })).uploadDate, '2024-03-02');
+    assert.equal(load().extract(playerResponse({ micro: { publishDate: '2024-03-03' } })).uploadDate, '2024-03-03');
+  });
 });
 
 describe('WLEnrich.enrich', () => {

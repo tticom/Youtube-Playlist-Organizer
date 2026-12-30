@@ -3,7 +3,6 @@
 // touches the DOM, so the action-menu selectors are gone.
 const SELECTORS = {
   PLAYLIST_ITEMS: 'ytd-playlist-video-renderer',
-  VIDEO_TITLE: '#video-title',
   VIDEO_LINK: 'a#video-title',
   // Where the Organize button lives, first match wins: the playlist's own
   // filter-chip row (Manual ▾ / All / Videos / Shorts). None present → floating.
@@ -19,5 +18,5 @@ const SELECTORS = {
   // The playlist's own sort chip and the menu it opens. A reorder only shows
   // through the Manual view, so WLViewSort switches to it before applying.
   SORT_CHIP: 'chip-bar-view-model button[role="combobox"]',
-  SORT_MENU_ITEMS: 'tp-yt-iron-dropdown [role="menuitem"]',
+  SORT_MENU_ITEMS: 'tp-yt-iron-dropdown [role="menuitem"], tp-yt-iron-dropdown [role="menuitemradio"], tp-yt-iron-dropdown [role="option"]',
 };

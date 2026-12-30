@@ -11,8 +11,7 @@
   --wl-layer-2: rgba(0, 0, 0, 0.1);
   --wl-outline: rgba(0, 0, 0, 0.2);
   --wl-accent: #065fd4;
-  --wl-in-progress: #b3261e;
-  --wl-switch-on: #2ba640;
+  --wl-error: #b3261e;
   --wl-inverse-bg: #0f0f0f;
   --wl-inverse-text: #fff;
   --wl-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24'%3E%3Cpath d='M18.707 8.793a1 1 0 00-1.414 0L12 14.086 6.707 8.793a1 1 0 10-1.414 1.414L12 16.914l6.707-6.707a1 1 0 000-1.414Z' fill='%230f0f0f'/%3E%3C/svg%3E");
@@ -27,9 +26,8 @@
     --wl-layer-2: rgba(255, 255, 255, 0.2);
     --wl-outline: rgba(255, 255, 255, 0.2);
     --wl-accent: #3ea6ff;
-    --wl-in-progress: #ff8a80;
-    --wl-switch-on: #2ba640;
-    --wl-inverse-bg: #f1f1f1;
+    --wl-error: #ff8a80;
+      --wl-inverse-bg: #f1f1f1;
     --wl-inverse-text: #0f0f0f;
     --wl-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24'%3E%3Cpath d='M18.707 8.793a1 1 0 00-1.414 0L12 14.086 6.707 8.793a1 1 0 10-1.414 1.414L12 16.914l6.707-6.707a1 1 0 000-1.414Z' fill='%23ffffff'/%3E%3C/svg%3E");
     color-scheme: dark;
@@ -72,13 +70,6 @@ body {
   padding: 8px 0;
   border-bottom: 1px solid var(--wl-layer-2);
 }
-.wl-section-title {
-  padding: 8px 20px 4px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--wl-text);
-}
-
 /* Menu rows, as in the modal: label, value on the right, 40px tall, hover fill
    to the panel edge. */
 .wl-row {
@@ -92,7 +83,6 @@ body {
 }
 .wl-row:hover { background: var(--wl-layer); }
 .wl-row-label { flex: 1; }
-.wl-row-help { padding: 0 20px 8px; }
 
 /* A select drawn as the row's value: no box, secondary colour, the modal's
    chevron. The text sits against the chevron the way "Device theme ›" does. */
@@ -118,18 +108,6 @@ body {
 .wl-row-select:hover { color: var(--wl-text); }
 /* The value colour reads as disabled-grey on the dropdown's own items. */
 .wl-row-select option { color: var(--wl-text); background: var(--wl-surface); }
-
-.wl-row-number {
-  width: 64px;
-  height: 32px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 8px;
-  background: var(--wl-layer);
-  color: var(--wl-text);
-  font: inherit;
-  text-align: center;
-}
 
 /* Stacked fields for free text: label above a 40px field. */
 .wl-field {
@@ -214,36 +192,6 @@ body {
 .wl-link:hover { text-decoration: underline; }
 .wl-link[hidden] { display: none; }
 
-/* Same switch as the modal's "Group in progress" row. */
-.wl-switch {
-  appearance: none;
-  -webkit-appearance: none;
-  position: relative;
-  flex-shrink: 0;
-  width: 36px;
-  height: 20px;
-  margin: 0;
-  border: none;
-  border-radius: 10px;
-  background: var(--wl-layer-2);
-  cursor: pointer;
-  transition: background 150ms ease-out;
-}
-.wl-switch::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  transition: transform 150ms ease-out;
-}
-.wl-switch:checked { background: var(--wl-switch-on); }
-.wl-switch:checked::before { transform: translateX(16px); }
-
 .wl-help {
   font-size: 12px;
   line-height: 16px;
@@ -263,17 +211,12 @@ body {
   line-height: 16px;
   color: var(--wl-text-2);
 }
-.wl-status.error { color: var(--wl-in-progress); }
+.wl-status.error { color: var(--wl-error); }
 
-/* Visible focus for keyboard users; the switch inside a label row is shown
-   on the row, as in the modal. */
+/* Visible focus for keyboard users. */
 :focus-visible {
   outline: 2px solid var(--wl-accent);
   outline-offset: 2px;
 }
 .wl-row:focus-within { outline: 2px solid var(--wl-accent); outline-offset: -2px; }
 .wl-row :focus-visible { outline: none; }
-
-@media (prefers-reduced-motion: reduce) {
-  .wl-switch, .wl-switch::before { transition: none; }
-}

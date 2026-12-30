@@ -3,48 +3,181 @@
 
 const WLPanel = {
   _runId: 0,
-  _sortSeq: 0,
   currentSortOrder: [],
   currentPlaylistId: null,
-  currentSortOptions: null,
-  // The mode of the run that produced currentSortOrder; only 'ai' has a cached
-  // analysis for RESORT to work from.
-  currentMode: null,
+  _duplicatePreview: null,
+  _copyPreview: null,
   // 'shown' or 'hidden' while this playlist has stored headings, else null.
   // Drives the Show/Hide headings chip beside Organize.
   _headingsState: null,
 
-  /**
-   * Undo is offered only when the stored undo state belongs to this playlist.
-   * The storage read is local and fast; a failure just opens without Undo.
-   */
-  async openModal() {
-    const runId = this._runId;
-    const playlistId = new URL(location.href).searchParams.get('list');
-    let canUndo = false;
-    try {
-      const undo = await WLStorage.getUndo();
-      canUndo = Array.isArray(undo.previous) && undo.playlistId === playlistId;
-    } catch (err) {
-      console.warn('WLPanel: failed to read the undo state', err);
-    }
-    // Navigating away during the read must not open a modal on the new page.
-    if (runId !== this._runId) return;
+  openModal() {
     WLModal.open({
       onSort: (mode) => this.runSort(mode),
-      onApply: () => this.applySort(),
-      onUndo: () => this.undoSort(),
+      onFindDuplicates: () => this.findDuplicates(),
+      onCopyPlaylist: () => this.startCopy(),
+      onPreviewCopy: (input) => this.previewCopy(input),
+      onConfirmCopy: () => this.confirmCopy(),
+      onRemoveDuplicates: () => this.removeDuplicates(),
       onClearHeadings: () => this.clearHeadings(),
-      onCancel: () => { this._runId++; this.currentSortOrder = []; this.currentMode = null; },
-      onToggleUnwatched: (videoId) => this.toggleUnwatched(videoId),
-      onSortOptionsChange: (sortOptions) => this.changeSortOptions(sortOptions),
-    }, { canUndo, hasHeadings: this._headingsState !== null });
+      onCancel: () => { this._runId++; this.currentSortOrder = []; this._duplicatePreview = null; this._copyPreview = null; },
+    }, { hasHeadings: this._headingsState !== null });
   },
 
   /** The dialog's Clear headings button: drop them for good and close. */
   clearHeadings() {
     this._dropHeadings();
     WLModal.close();
+  },
+
+  startCopy() {
+    this._copyPreview = null;
+    WLModal.showCopyTargetForm();
+  },
+
+  async previewCopy(input) {
+    const runId = ++this._runId;
+    this._copyPreview = null;
+    const sourceId = new URL(location.href).searchParams.get('list');
+    try {
+      const targetId = WLPlaylist.playlistIdFromInput(input);
+      if (targetId === sourceId) throw new Error('Choose a different playlist as the destination.');
+      WLModal.showBusy('Checking source and private destination...');
+      const targetInfo = await WLPlaylist.privateTarget(targetId);
+      const [source, target] = await Promise.all([WLPlaylist.read(sourceId), WLPlaylist.read(targetId)]);
+      if (runId !== this._runId) return;
+      const candidates = WLPlaylist.copyCandidates(source, target);
+      this._copyPreview = {
+        sourceId, targetId, targetTitle: targetInfo.title,
+        sourceOrder: source.map(video => video.setVideoId),
+        targetOrder: target.map(video => video.setVideoId),
+        ...candidates,
+      };
+      WLModal.showCopyPreview(this._copyPreview);
+    } catch (err) {
+      if (runId === this._runId) WLModal.showError(err.message);
+    }
+  },
+
+  async confirmCopy() {
+    const preview = this._copyPreview;
+    if (!preview?.copy.length) return;
+    this._copyPreview = null;
+    const runId = this._runId;
+    if (new URL(location.href).searchParams.get('list') !== preview.sourceId) return;
+    try {
+      WLModal.showBusy('Verifying both playlists...');
+      await WLPlaylist.privateTarget(preview.targetId);
+      const [source, target] = await Promise.all([
+        WLPlaylist.read(preview.sourceId), WLPlaylist.read(preview.targetId),
+      ]);
+      if (runId !== this._runId) return;
+      const same = (videos, order) => videos.length === order.length &&
+        videos.every((video, index) => video.setVideoId === order[index]);
+      if (!same(source, preview.sourceOrder) || !same(target, preview.targetOrder)) {
+        WLModal.showError('A playlist changed since the preview. Start the copy again to review the new contents.');
+        return;
+      }
+      WLModal.showBusy(`Copying 0 of ${preview.copy.length} videos...`, { cancellable: false });
+      const added = await WLPlaylist.addEntries(preview.targetId, preview.copy, {
+        onProgress: (count, total) => WLModal.setStatus(`${count} / ${total}`),
+      });
+      if (runId !== this._runId) return;
+      WLModal.showBusy('Checking copied videos...', { cancellable: false });
+      const missing = await WLPlaylist.verifyAdded(preview.targetId, preview.copy);
+      if (missing.length) {
+        const titles = preview.copy.filter(video => missing.includes(video.id)).slice(0, 5)
+          .map(video => video.title).join(', ');
+        WLModal.showError(`YouTube accepted the copy, but ${missing.length} video${missing.length === 1 ? '' : 's'} have not appeared yet: ${titles}. Check the destination before retrying.`);
+        return;
+      }
+      if (runId !== this._runId) return;
+      WLModal.showCopyResult({ ...preview, added });
+    } catch (err) {
+      if (runId === this._runId) WLModal.showError(err.message);
+    }
+  },
+
+  async findDuplicates() {
+    const runId = ++this._runId;
+    this._duplicatePreview = null;
+    const playlistId = new URL(location.href).searchParams.get('list');
+    if (!playlistId) { WLModal.showError('No playlist found in the URL.'); return; }
+    WLModal.showBusy('Checking for duplicates...');
+    try {
+      const videos = await WLPlaylist.read(playlistId);
+      if (runId !== this._runId) return;
+      const duplicates = WLPlaylist.duplicateEntries(videos);
+      this._duplicatePreview = {
+        playlistId,
+        order: videos.map(video => video.setVideoId),
+        duplicates,
+      };
+      WLModal.showDuplicates(duplicates);
+    } catch (err) {
+      if (runId === this._runId) WLModal.showError(err.message);
+    }
+  },
+
+  async removeDuplicates() {
+    const preview = this._duplicatePreview;
+    if (!preview?.duplicates.length) return;
+    this._duplicatePreview = null;
+    const runId = this._runId;
+    if (new URL(location.href).searchParams.get('list') !== preview.playlistId) return;
+    WLModal.showBusy('Verifying playlist...');
+
+    let current;
+    try {
+      current = await WLPlaylist.read(preview.playlistId);
+    } catch (err) {
+      if (runId === this._runId) WLModal.showError(`Could not verify the playlist: ${err.message}`);
+      return;
+    }
+    if (runId !== this._runId) return;
+    if (current.length !== preview.order.length ||
+        current.some((video, index) => video.setVideoId !== preview.order[index])) {
+      WLModal.showError('The playlist changed since the duplicate preview. Check it again before removing anything.');
+      return;
+    }
+
+    const removeIds = preview.duplicates.map(video => video.setVideoId);
+    const removed = new Set(removeIds);
+    const expected = preview.order.filter(id => !removed.has(id));
+    WLModal.showBusy(`Removing ${removeIds.length} duplicate${removeIds.length === 1 ? '' : 's'}...`, { cancellable: false });
+    try {
+      await WLPlaylist.removeEntries(preview.playlistId, removeIds);
+    } catch (err) {
+      if (runId === this._runId) WLModal.showError(`Could not confirm removal: ${err.message}. Reload and check the playlist.`);
+      return;
+    }
+    if (runId !== this._runId) return;
+
+    // Existing headings refer to the old video set.
+    WLHeadings.stop();
+    WLHeadings.clear();
+    this._setHeadingsState(null);
+    try { await WLStorage.setGroupMap({}); }
+    catch (err) { console.warn('WLPanel: failed to clear headings after duplicate removal', err); }
+    if (runId !== this._runId) return;
+
+    const started = Date.now();
+    while (Date.now() - started < 15000) {
+      try {
+        const videos = await WLPlaylist.read(preview.playlistId);
+        if (runId !== this._runId) return;
+        if (videos.length === expected.length &&
+            videos.every((video, index) => video.setVideoId === expected[index])) {
+          this._announceAndReload(runId, Date.now() - started, 'Removal');
+          return;
+        }
+      } catch (err) {
+        if (runId === this._runId) WLModal.showError(`Removal was sent, but the playlist could not be checked: ${err.message}. Reload to inspect it.`);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 800));
+    }
+    if (runId === this._runId) WLModal.showError('Removal was sent but has not appeared yet. Reload and check the playlist.');
   },
 
   _setHeadingsState(state) {
@@ -96,6 +229,11 @@ const WLPanel = {
     try {
       stored = await WLStorage.getGroupMap();
     } catch (err) {
+      if (runId !== this._runId) return;
+      if (err?.message?.includes('Extension context invalidated')) {
+        location.reload();
+        return;
+      }
       console.warn('WLPanel: failed to read stored group map', err);
       return;
     }
@@ -121,13 +259,12 @@ const WLPanel = {
   },
 
   /**
-   * @param {'ai'|'duration'|'title'|'channel'} mode
-   * The non-AI modes sort locally and never call the model — no API key
-   * needed, and they skip enrichment since nothing consumes the metadata.
+   * @param {'ai'|'learning'|'duration'|'title'|'channel'|'upload-newest'|'upload-oldest'} mode
+   * The simple modes sort locally and never call the model. Upload-age sorts
+   * fetch player metadata first; the other simple modes need no enrichment.
    */
   async runSort(mode) {
     const runId = ++this._runId;
-    this.currentMode = mode;
 
     try {
       const playlistId = new URL(location.href).searchParams.get('list');
@@ -150,109 +287,42 @@ const WLPanel = {
         if (runId !== this._runId) return;
 
         WLModal.showBusy('Categorizing with AI...');
-        result = await chrome.runtime.sendMessage({ type: 'ANALYZE', videos, playlistId });
+        result = await chrome.runtime.sendMessage({ type: 'ANALYZE', videos });
+      } else if (mode === 'learning') {
+        WLModal.showBusy('Ordering lessons with AI...');
+        result = await chrome.runtime.sendMessage({ type: 'LEARNING_ORDER', videos });
       } else {
+        if (mode === 'upload-newest' || mode === 'upload-oldest') {
+          WLModal.showBusy('Fetching upload dates...');
+          await WLEnrich.enrich(videos);
+          if (runId !== this._runId) return;
+          if (!videos.some(video => /^\d{4}-\d{2}-\d{2}$/.test(video.uploadDate || ''))) {
+            WLModal.showError('YouTube did not provide upload dates for this playlist.');
+            return;
+          }
+        }
         WLModal.showBusy(`Sorting by ${mode}...`);
         result = await chrome.runtime.sendMessage({ type: 'SORT_BY_DURATION', videos, by: mode });
       }
       if (runId !== this._runId) return;
 
-      if (!result.success) { WLModal.showError(result.error); return; }
-
-      this.currentSortOrder = result.sortOrder;
-      this.currentSortOptions = result.sortOptions ?? null;
-      WLModal.showPreview(result.sortOrder, this.currentSortOptions);
-    } catch (err) {
-      if (runId === this._runId) WLModal.showError(err.message);
-    }
-  },
-
-  /**
-   * Recompute against cached clusters. Never re-calls Claude.
-   *
-   * Captures (does not bump) the run token: this belongs to the session already
-   * in progress, not a new one, so it must not invalidate a concurrent runSort().
-   * The check exists because navigating away (resetForNavigation() bumps _runId)
-   * while this is in flight must stop it from painting a stale order over
-   * whatever session owns the modal by the time it resolves.
-   *
-   * Outside AI mode there is nothing to recompute: the background would answer
-   * RESORT from the last AI run's cache and repaint a simple-sort preview with
-   * that grouping.
-   */
-  async toggleUnwatched(videoId) {
-    if (this.currentMode !== 'ai') return;
-    const runId = this._runId;
-    WLModal.setStatus('Re-sorting...');
-
-    try {
-      const overrides = await WLStorage.toggleOverride(videoId);
-      if (runId !== this._runId) return;
-
-      const result = await chrome.runtime.sendMessage({
-        type: 'RESORT', overrides, playlistId: this.currentPlaylistId,
-        sortOptions: this.currentSortOptions ?? undefined,
-      });
-      if (runId !== this._runId) return;
-
-      if (!result.success) { WLModal.showError(result.error); return; }
-
-      this.currentSortOrder = result.sortOrder;
-      this.currentSortOptions = result.sortOptions ?? this.currentSortOptions;
-      WLModal.showPreview(result.sortOrder, this.currentSortOptions);
-    } catch (err) {
-      // The modal invokes this fire-and-forget, so an uncaught rejection here
-      // is invisible to the user — the everyday trigger is "Extension context
-      // invalidated" after an extension reload, which would otherwise leave
-      // the modal stuck on "Re-sorting..." forever.
-      if (runId === this._runId) WLModal.showError(err.message);
-    }
-  },
-
-  /**
-   * Re-sort the cached analysis with different options and remember them as
-   * the default for next time. Same run-token discipline as toggleUnwatched():
-   * this belongs to the session that owns the modal and never bumps _runId.
-   * The overrides are deliberately not sent — the background keeps the stored
-   * ones, so this cannot undo a "treat as unwatched" toggle in flight.
-   */
-  async changeSortOptions(sortOptions) {
-    if (this.currentMode !== 'ai') return;
-    const runId = this._runId;
-    // Firefox fires `change` per arrow-key step, so replies can arrive out of
-    // order; only the newest request may paint or persist.
-    const seq = ++this._sortSeq;
-    WLModal.setStatus('Re-sorting...');
-
-    try {
-      const result = await chrome.runtime.sendMessage({
-        type: 'RESORT', sortOptions, playlistId: this.currentPlaylistId,
-      });
-      if (runId !== this._runId || seq !== this._sortSeq) return;
-
-      if (!result.success) { WLModal.showError(result.error); return; }
-
-      this.currentSortOrder = result.sortOrder;
-      this.currentSortOptions = result.sortOptions ?? sortOptions;
-      WLModal.showPreview(result.sortOrder, this.currentSortOptions);
-
-      // The preview is already correct; failing to remember the choice for next
-      // time is not worth an error state in the modal.
-      try {
-        await WLStorage.setSortOptions(this.currentSortOptions);
-      } catch (err) {
-        console.warn('WLPanel: failed to save sort options; they will reset next time', err);
+      if (!result?.success) {
+        WLModal.showError(result?.error || 'No response from the extension background script. Reload the page and try again.');
+        return;
       }
+
+      this.currentSortOrder = result.sortOrder;
+      await this.applySort();
     } catch (err) {
-      if (runId === this._runId && seq === this._sortSeq) WLModal.showError(err.message);
+      if (runId === this._runId) WLModal.showError(err.message);
     }
   },
 
   /**
    * Switch the view to Manual, then write `ordered` and wait for it to show.
-   * Shared by applySort() and undoSort(). Captures (does not bump) the run
-   * token: a superseded write must not announce anything into the modal.
-   * @returns {{ result, viewSort, previous } | null} null when superseded or
+   * Captures (does not bump) the run token: a superseded write must not
+   * announce anything into the modal.
+   * @returns {{ result, viewSort } | null} null when superseded or
    *   when the write threw (already shown as an error).
    */
   async _writeOrder(runId, playlistId, ordered) {
@@ -268,18 +338,25 @@ const WLPanel = {
     }
     if (runId !== this._runId) return null;
 
-    // The order Undo falls back to, read right before the write: the session's
-    // earlier read may predate a view switch or a drag the user made since.
+    // Read right before the write: the earlier read may predate a view switch,
+    // a drag, or an add or remove made while the sort was being worked out.
     WLModal.showBusy('Reading playlist...');
     let previous;
     try {
       const videos = await WLPlaylist.read(playlistId);
       previous = videos.map(v => v.setVideoId);
     } catch (err) {
-      console.warn('WLPanel: could not read the order before writing; Undo will be unavailable', err);
-      previous = null;
+      if (runId === this._runId) WLModal.showError(`Could not verify the playlist before sorting: ${err.message}`);
+      return null;
     }
     if (runId !== this._runId) return null;
+
+    const expected = new Set(ordered);
+    if (previous.length !== ordered.length || expected.size !== ordered.length ||
+        previous.some(id => !expected.has(id))) {
+      WLModal.showError('The playlist changed while it was being sorted. Nothing was moved; sort it again.');
+      return null;
+    }
 
     // Uninterruptible from here: applyOrder() sends the reorder immediately, so
     // "cancelling" would only hide the modal and skip the reload while the
@@ -288,25 +365,17 @@ const WLPanel = {
 
     let result;
     try {
-      result = await WLPlaylist.applyOrder(playlistId, ordered);
+      result = await WLPlaylist.applyOrder(playlistId, ordered, { currentOrder: previous });
     } catch (err) {
       if (runId === this._runId) WLModal.showError(err.message);
       return null;
     }
     if (runId !== this._runId) return null;
-    return { result, viewSort, previous };
+    return { result, viewSort };
   },
 
-  /**
-   * The write was sent but never read back, so the playlist's order is
-   * unknown; an older undo record would restore the wrong thing.
-   */
+  /** The write was sent but never read back, so the playlist's order is unknown. */
   async _writeNotApplied(runId, viewSort) {
-    try {
-      await WLStorage.setUndo({});
-    } catch (err) {
-      console.warn('WLPanel: failed to clear the undo state', err);
-    }
     if (runId !== this._runId) return;
     // Anything but a confirmed Manual view is the likeliest cause, including
     // a chip the selector no longer finds.
@@ -316,16 +385,19 @@ const WLPanel = {
       : 'Sort was sent but the new order did not appear. Reload and check the playlist.');
   },
 
-  /**
-   * YouTube's DOM does not reflect the reordered playlist, so a successful
-   * write otherwise looks like nothing happened. Ownership is re-checked
-   * inside the callback itself, not just when scheduling it — the 1.2s window
-   * is long enough for the user to click into a video and navigate away, and
-   * without this the timer would reload the page they just opened.
-   */
-  _announceAndReload(runId, waitedMs) {
-    WLModal.showBusy(`Sort complete in ${(waitedMs / 1000).toFixed(1)}s. Refreshing...`, { cancellable: false });
-    setTimeout(() => { if (runId === this._runId) location.reload(); }, 1200);
+  /** Refresh the visible list after YouTube confirms a playlist edit. */
+  _announceAndReload(runId, waitedMs, label = 'Sort') {
+    WLModal.showBusy(`${label} complete in ${(waitedMs / 1000).toFixed(1)}s. Refreshing...`, { cancellable: false });
+    setTimeout(async () => {
+      if (runId !== this._runId) return;
+      try {
+        const result = await chrome.runtime.sendMessage({ type: 'REFRESH_PLAYLIST' });
+        if (!result?.success && runId === this._runId) location.reload();
+      } catch (err) {
+        // Still refresh if the extension context changed before the request.
+        if (runId === this._runId) location.reload();
+      }
+    }, 1200);
   },
 
   async applySort() {
@@ -335,7 +407,7 @@ const WLPanel = {
 
     const written = await this._writeOrder(runId, playlistId, orderedSetVideoIds);
     if (!written) return;
-    const { result, viewSort, previous } = written;
+    const { result, viewSort } = written;
 
     if (!result.applied) {
       await this._writeNotApplied(runId, viewSort);
@@ -374,82 +446,10 @@ const WLPanel = {
     } catch (err) {
       console.warn('WLPanel: failed to persist group map; headings may be stale after reload', err);
     }
-    // Same reasoning: Undo is a convenience over a write that already landed.
-    try {
-      await WLStorage.setUndo(previous ? { playlistId, previous, current: orderedSetVideoIds } : {});
-    } catch (err) {
-      console.warn('WLPanel: failed to persist the undo state', err);
-    }
     // Re-check ownership: the awaits above are a window resetForNavigation()'s
     // synchronous _runId bump can land in, same as every other await in this
     // method. Without this, a navigate-away mid-persist would still announce
     // "Sort complete" and reload the page the user already left.
-    if (runId !== this._runId) return;
-
-    this._announceAndReload(runId, result.waitedMs);
-  },
-
-  /**
-   * Put the playlist back in the order it had before the last apply. Headings
-   * describe the order that is being undone, so the stored map goes with it.
-   * Refuses unless the playlist still reads exactly as that apply left it: an
-   * added or removed video means a stale setVideoId list, and a hand
-   * reorder since is work Undo must not throw away.
-   */
-  async undoSort() {
-    const runId = this._runId;
-    const playlistId = new URL(location.href).searchParams.get('list');
-    this.currentPlaylistId = playlistId;
-
-    WLModal.showBusy('Reading playlist...');
-    let undo;
-    let videos;
-    try {
-      undo = await WLStorage.getUndo();
-      if (runId !== this._runId) return;
-      if (!Array.isArray(undo.previous) || undo.playlistId !== playlistId) {
-        WLModal.showError('Nothing to undo for this playlist.');
-        return;
-      }
-      videos = await WLPlaylist.read(playlistId);
-    } catch (err) {
-      if (runId === this._runId) WLModal.showError(err.message);
-      return;
-    }
-    if (runId !== this._runId) return;
-
-    const unchanged = Array.isArray(undo.current)
-      && videos.length === undo.current.length
-      && videos.every((v, i) => v.setVideoId === undo.current[i]);
-    if (!unchanged) {
-      try {
-        await WLStorage.setUndo({});
-      } catch (err) {
-        console.warn('WLPanel: failed to clear a stale undo state', err);
-      }
-      if (runId === this._runId) {
-        WLModal.showError('The playlist has changed since that sort, so it cannot be undone.');
-      }
-      return;
-    }
-    const written = await this._writeOrder(runId, playlistId, undo.previous);
-    if (!written) return;
-    const { result, viewSort } = written;
-
-    if (!result.applied) {
-      await this._writeNotApplied(runId, viewSort);
-      return;
-    }
-
-    try {
-      WLHeadings.stop();
-      WLHeadings.clear();
-      this._setHeadingsState(null);
-      await WLStorage.setGroupMap({});
-      await WLStorage.setUndo({});
-    } catch (err) {
-      console.warn('WLPanel: failed to clear state after undo', err);
-    }
     if (runId !== this._runId) return;
 
     this._announceAndReload(runId, result.waitedMs);
@@ -484,6 +484,11 @@ const WLPanel = {
     try {
       stored = await WLStorage.getGroupMap();
     } catch (err) {
+      if (runId !== this._runId) return;
+      if (err?.message?.includes('Extension context invalidated')) {
+        location.reload();
+        return;
+      }
       console.warn('WLPanel: failed to read stored group map', err);
       return;
     }
@@ -606,9 +611,10 @@ function resetForNavigation() {
   WLPanel._runId++;
   WLPanel.currentSortOrder = [];
   WLPanel.currentPlaylistId = null;
-  WLPanel.currentSortOptions = null;
-  WLPanel.currentMode = null;
+  WLPanel._duplicatePreview = null;
+  WLPanel._copyPreview = null;
   WLModal.close();
+  WLModal.removeTrigger();
   WLInnerTube.resetConfig();
   WLHeadings.stop();
   WLHeadings.clear();
@@ -633,7 +639,22 @@ function onPageChange(source) {
   syncTrigger(source);
 }
 
-const pageObserver = new MutationObserver(() => onPageChange('observer'));
+const SYNC_DELAY_MS = 200;
+let pendingSync = null;
+
+// syncTrigger() can itself change the DOM. Run straight from the observer, any
+// disagreement over what belongs on the page (a second copy of the extension,
+// or YouTube moving our button back) repeats without ever yielding and freezes
+// the tab, so bursts of mutations share one delayed pass. A navigation is still
+// handled at once, so a run for the previous playlist stops before it writes.
+const pageObserver = new MutationObserver(() => {
+  if (location.href !== lastUrl) return onPageChange('observer');
+  if (pendingSync !== null) return;
+  pendingSync = setTimeout(() => {
+    pendingSync = null;
+    onPageChange('observer');
+  }, SYNC_DELAY_MS);
+});
 
 try {
   pageObserver.observe(document.body, { childList: true, subtree: true });

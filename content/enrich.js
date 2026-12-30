@@ -13,7 +13,8 @@ const WLEnrich = {
       ? details.shortDescription.slice(0, this.MAX_DESCRIPTION)
       : null;
 
-    return { category: micro.category || null, description };
+    return { category: micro.category || null, description,
+      uploadDate: micro.uploadDate || micro.publishDate || null };
   },
 
   /**
@@ -30,9 +31,10 @@ const WLEnrich = {
         const video = targets[cursor++];
         try {
           const response = await WLInnerTube.call('player', { videoId: video.id });
-          const { category, description } = this.extract(response);
+          const { category, description, uploadDate } = this.extract(response);
           video.category = category;
           video.description = description;
+          video.uploadDate = uploadDate;
         } catch (err) {
           // Best-effort: a failed lookup must not fail the sort. Log so a real bug
           // here doesn't masquerade as "this video simply had no category".
