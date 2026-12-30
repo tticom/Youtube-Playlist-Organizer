@@ -11,12 +11,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - New ordered-video toolbar and store icon artwork.
 
 ### Changed
+- **Copy to my private playlist** copies as soon as you press **Copy videos**, with no preview step.
 - Analyze and sort is labelled as an AI action, and the separate category and sort-default controls are removed from settings.
 - Choosing a sort now applies it straight away. The preview and its **Apply Sort** button are gone.
 - Removed Undo last sort from the Organize dialog.
 - Removed the preview's "treat as unwatched" eye control.
 
 ### Fixed
+- **Sort by learning order** now alternates courses on the same subject lesson by lesson. It used to keep each course in one block.
+- **Sort by learning order** asks the model to order short numbers instead of long playlist entry ids, which it could miscopy, and says how many videos were listed when it rejects an answer.
+- **Copy to my private playlist** read nothing from course playlists and other lists that YouTube sends in its newer format.
 - The page observer now runs its work once per burst of changes instead of inside every change, so it can no longer loop without yielding and freeze the tab.
 - A group heading for a video with no id no longer fights another heading for the same row, and two groups with the same name no longer share one heading, which moved it back and forth forever.
 

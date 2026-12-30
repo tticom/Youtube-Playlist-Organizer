@@ -37,7 +37,8 @@ const WLPlaylist = {
     if (privacy !== 'PRIVATE' && selected !== 'PRIVACY_PRIVATE' && !privateBadge) {
       throw new Error('The destination could not be verified as a private playlist on this account. Open your private playlist and copy its URL.');
     }
-    return { id: playlistId, title: this._text(header.title || primary.title) || playlistId };
+    const title = this._text(header.title || primary.title) || page?.metadata?.playlistMetadataRenderer?.title;
+    return { id: playlistId, title: title || playlistId };
   },
 
   /** First text run or simpleText anywhere under `field`, or null. */
@@ -77,6 +78,43 @@ const WLPlaylist = {
       description: null,
       unavailable,
     };
+  },
+
+  /**
+   * A video in the newer list format, used for some playlists the user does not
+   * own (courses, for one). It has no setVideoId, so it can only be copied.
+   */
+  normalizeLockup(lockup) {
+    if (lockup?.contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO' || !lockup.contentId) return null;
+    const title = lockup.metadata?.lockupMetadataViewModel?.title?.content;
+    return { id: lockup.contentId, setVideoId: null, title: title || '[Unavailable]', unavailable: !title };
+  },
+
+  /**
+   * Every video in either format, for copying. Only the list itself and its
+   * continuations are searched: lockups elsewhere on a page are suggestions.
+   */
+  async readForCopy(playlistId) {
+    const pages = await WLInnerTube.pageAll({ browseId: this.browseIdFor(playlistId) });
+    const videos = [];
+    const seen = new Set();
+    const visit = (node) => {
+      if (!node || typeof node !== 'object') return;
+      for (const [key, value] of Object.entries(node)) {
+        const video = key === 'playlistVideoRenderer' ? this.normalize(value)
+          : key === 'lockupViewModel' ? this.normalizeLockup(value)
+          : undefined;
+        if (video === undefined) { visit(value); continue; }
+        if (!video || seen.has(video.setVideoId || video.id)) continue;
+        seen.add(video.setVideoId || video.id);
+        videos.push(video);
+      }
+    };
+    for (const page of pages) {
+      visit(page?.contents);
+      visit(page?.onResponseReceivedActions);
+    }
+    return videos;
   },
 
   _videosFromPages(pages) {
@@ -157,7 +195,7 @@ const WLPlaylist = {
     const expected = new Set(videos.map(video => video.id));
     const started = Date.now();
     do {
-      const current = await this.read(playlistId);
+      const current = await this.readForCopy(playlistId);
       const present = new Set(current.map(video => video.id));
       const missing = [...expected].filter(id => !present.has(id));
       if (missing.length === 0 || Date.now() - started >= timeoutMs) return missing;

@@ -8,7 +8,7 @@ The short summary comes from `description` in `manifest.chrome.json`.
 Organize a YouTube playlist, including Watch Later, from an Organize button on the playlist page.
 
 - Sort by topic with AI: groups and orders videos using your own Sort prompt, and adds group headings showing the time left to watch.
-- Sort by learning order with AI: puts lessons in a likely first-to-last sequence, working from titles and channel names. Up to 150 videos.
+- Sort by learning order with AI: combines courses on the same subject into one path, taking the first lesson of each, then the second. Up to 150 videos.
 - Sort by duration, title, channel or upload date. No API key needed.
 - Remove duplicate videos, after you confirm.
 - Copy a playlist into a private playlist you own.

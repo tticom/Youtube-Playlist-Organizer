@@ -96,7 +96,7 @@ describe('WLModal.showModes', () => {
       rows.map(r => [r.children[0], r.children[1].tagName, r.children[1].textContent]),
       [
         ['Analyze and sort (AI)', 'small', 'Groups and orders videos using your Sort prompt, then applies the result.'],
-        ['Sort by learning order (AI)', 'small', 'Orders courses from first lesson to last and applies it. Up to 150 videos; uses your AI model.'],
+        ['Sort by learning order (AI)', 'small', 'Combines courses on a subject, taking first lessons first. Up to 150 videos; uses your AI model.'],
         ['Sort by duration', 'small', 'Shortest first. Applies at once, no API key needed.'],
         ['Sort by title', 'small', 'A to Z. Applies at once, no API key needed.'],
         ['Sort by channel', 'small', 'Channel name A to Z, then title. Applies at once, no API key needed.'],
@@ -165,7 +165,7 @@ describe('WLModal.showDuplicates', () => {
 });
 
 describe('WLModal copy flow', () => {
-  it('passes the entered destination to the preview handler', () => {
+  it('copies to the entered destination from one button', () => {
     const { make, document } = fakeUi();
     const modal = loadGlobal('content/modal.js', 'WLModal', { document });
     const body = make('div');
@@ -173,28 +173,13 @@ describe('WLModal copy flow', () => {
     modal._body = () => body;
     modal._footer = () => footer;
     let input;
-    modal._handlers = { onPreviewCopy: (value) => { input = value; } };
+    modal._handlers = { onCopy: (value) => { input = value; } };
     modal.showCopyTargetForm();
     body.children[0].children[0].value = 'PL1234567890';
     footer.children[0]._listeners.click();
     assert.equal(input, 'PL1234567890');
   });
 
-  it('requires a separate confirmation click after showing destination and count', () => {
-    const { make, document } = fakeUi();
-    const modal = loadGlobal('content/modal.js', 'WLModal', { document });
-    const body = make('div');
-    const footer = make('div');
-    modal._body = () => body;
-    modal._footer = () => footer;
-    let confirmed = 0;
-    modal._handlers = { onConfirmCopy: () => { confirmed++; } };
-    modal.showCopyPreview({ copy: [{ title: 'Lesson 1' }], targetTitle: 'My private list', unavailable: 0, alreadyPresent: 0 });
-    assert.match(body.children[0].textContent, /My private list/);
-    assert.equal(confirmed, 0);
-    footer.children[0]._listeners.click();
-    assert.equal(confirmed, 1);
-  });
 });
 
 /** Depth-first walk of a fake subtree. */

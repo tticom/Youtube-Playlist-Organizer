@@ -103,7 +103,11 @@ const WLInnerTube = {
    * for unrelated widgets, so prefer the one under continuationItemRenderer.
    */
   nextToken(data) {
-    for (const item of this.findAll(data, 'continuationItemRenderer')) {
+    const items = [
+      ...this.findAll(data, 'continuationItemRenderer'),
+      ...this.findAll(data, 'continuationItemViewModel'),
+    ];
+    for (const item of items) {
       const commands = this.findAll(item, 'continuationCommand').filter(c => c && c.token);
       if (commands.length) return commands[0].token;
     }

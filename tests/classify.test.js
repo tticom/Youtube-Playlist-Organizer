@@ -12,17 +12,54 @@ describe('orderForLearning', () => {
   ];
   const response = (ids) => async () => ({
     ok: true,
-    json: async () => ({ choices: [{ message: { content: JSON.stringify({ orderedIds: ids }) } }] }),
+    json: async () => ({ choices: [{ message: { content: JSON.stringify({ subjects: [{ courses: [ids] }] }) } }] }),
   });
 
-  it('orders by playlist entry ID and retains unavailable entries at the end', async () => {
-    const order = await orderForLearning(settings, videos, response(['first', 'later']));
+  it('orders playlist entries, even repeats of one video, and keeps unavailable ones at the end', async () => {
+    const order = await orderForLearning(settings, videos, response([2, 1]));
     assert.deepEqual(order.map(v => v.setVideoId), ['first', 'later', 'ghost']);
     assert.deepEqual(videos.map(v => v.setVideoId), ['later', 'first', 'ghost']);
   });
 
   it('rejects an incomplete model answer', async () => {
-    await assert.rejects(orderForLearning(settings, videos, response(['first', 'first'])), /omitted or duplicated/);
+    await assert.rejects(orderForLearning(settings, videos, response([2, 2])), /omitted or duplicated.*listed 1 of 2/);
+    await assert.rejects(orderForLearning(settings, videos, response([1, 3])), /omitted or duplicated/);
+  });
+
+  it('asks with short numbers, not the long entry ids', async () => {
+    let prompt;
+    await orderForLearning(settings, videos, async (url, init) => {
+      prompt = JSON.parse(init.body).messages[0].content;
+      return response(['1', '2'])();
+    });
+    assert.match(prompt, /"id":1,"title":"Guitar lesson 2"/);
+    assert.doesNotMatch(prompt, /later|first"/);
+  });
+
+  const answer = (subjects) => async () => ({
+    ok: true,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify({ subjects }) } }] }),
+  });
+  const lessons = ['a1', 'a2', 'a3', 'a4', 'b1', 'b2', 'x'].map(id => video({ id, setVideoId: id }));
+
+  it('alternates courses on one subject lesson by lesson, then carries on with the longer one', async () => {
+    const order = await orderForLearning(settings, lessons,
+      answer([{ courses: [[1, 2, 3, 4], [5, 6]] }, { courses: [[7]] }]));
+    assert.deepEqual(order.map(v => v.id), ['a1', 'b1', 'a2', 'b2', 'a3', 'a4', 'x']);
+  });
+
+  it('rejects an answer that leaves a course out', async () => {
+    await assert.rejects(orderForLearning(settings, lessons, answer([{ courses: [[1, 2, 3, 4]] }])),
+      /listed 4 of 7/);
+  });
+
+  it('leaves out a channel YouTube did not supply', async () => {
+    let prompt;
+    await orderForLearning(settings, [video({ setVideoId: 's', channel: 'Unknown' })], async (url, init) => {
+      prompt = JSON.parse(init.body).messages[0].content;
+      return answer([{ courses: [[1]] }])();
+    });
+    assert.doesNotMatch(prompt, /Unknown/);
   });
 
   it('rejects a playlist beyond the supported size before calling the model', async () => {
