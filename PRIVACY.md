@@ -11,7 +11,7 @@ Removing the extension removes all of it.
 
 ## What it sends, and to whom
 
-- **To the AI provider you configured** (Anthropic, OpenAI, Google, OpenRouter, a local Ollama, or a custom OpenAI-compatible server): video titles and channel names when you click an AI sort, plus durations and your Sort prompt for **Analyze and sort (AI)**. Requests use your own API key. The provider's own privacy policy governs what it does with the request.
+- **To the AI provider you configured** (Anthropic, OpenAI, Google, OpenRouter, a local Ollama, or a custom OpenAI-compatible server): video titles and channel names when you click an AI sort, plus durations, YouTube category labels and your Sort prompt for **Analyze and sort (AI)**. Requests use your own API key. The provider's own privacy policy governs what it does with the request.
 - **To YouTube**: playlist reads and edit requests, made from the page using your existing signed-in session. This includes local sorts, duplicate removal and copying videos to a private playlist you choose. The extension reads the YouTube session cookie transiently to authenticate these requests; it does not save the cookie or send it to another service.
 
 Nothing is sent to the extension's author. The only external recipients are YouTube and the AI provider the user chooses.
