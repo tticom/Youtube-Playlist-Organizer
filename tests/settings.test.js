@@ -4,8 +4,6 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS, SETTINGS_KEY, normalizeSettings, loadSettings, saveSettings,
 } from '../lib/settings.js';
-import { TAXONOMY } from '../lib/taxonomy.js';
-import { SORT_DEFAULTS } from '../lib/sort.js';
 
 /** Fake chrome.storage.sync: promise-based get/set/remove over a plain object. */
 function fakeSync(initial = {}) {
@@ -24,11 +22,11 @@ function fakeSync(initial = {}) {
 }
 
 describe('DEFAULT_SETTINGS', () => {
-  it('starts on Anthropic with the built-in taxonomy and no key', () => {
+  it('starts on Anthropic with the example Sort prompt and no key', () => {
     assert.equal(DEFAULT_SETTINGS.provider, 'anthropic');
     assert.equal(DEFAULT_SETTINGS.apiKey, '');
-    assert.deepEqual(DEFAULT_SETTINGS.taxonomy, TAXONOMY);
-    assert.equal(DEFAULT_SETTINGS.maxNewCategories, 2);
+    assert.match(DEFAULT_SETTINGS.sortPrompt, /Unclassified first/);
+    assert.match(DEFAULT_SETTINGS.sortPrompt, /longest to shortest/);
   });
 });
 
@@ -38,8 +36,6 @@ describe('normalizeSettings', () => {
     assert.equal(s.provider, 'anthropic');
     assert.equal(s.baseUrl, 'https://api.anthropic.com');
     assert.equal(s.model, 'claude-haiku-4-5-20251001');
-    assert.deepEqual(s.taxonomy, TAXONOMY);
-    assert.equal(s.extraInstructions, '');
   });
 
   it('tolerates garbage input', () => {
@@ -60,34 +56,13 @@ describe('normalizeSettings', () => {
     assert.equal(s.model, '');
   });
 
-  it('coerces the taxonomy to trimmed, de-duplicated, non-empty strings', () => {
-    const s = normalizeSettings({ taxonomy: [' Music ', '', 'music', 'Tech', null, 'Tech', 42] });
-    assert.deepEqual(s.taxonomy, ['Music', 'Tech', '42']);
-  });
-
-  it('drops the reserved Other and Unavailable names in any case', () => {
-    assert.deepEqual(normalizeSettings({ taxonomy: ['Music', 'other', 'UNAVAILABLE', 'Tech'] }).taxonomy, ['Music', 'Tech']);
-  });
-
-  it('accepts a newline-separated taxonomy string', () => {
-    assert.deepEqual(normalizeSettings({ taxonomy: 'A\n\n B \nA' }).taxonomy, ['A', 'B']);
-  });
-
-  it('falls back to the default taxonomy when the list would be empty', () => {
-    assert.deepEqual(normalizeSettings({ taxonomy: ['', '  '] }).taxonomy, TAXONOMY);
-  });
-
-  it('clamps maxNewCategories to 0–10 and defaults non-numbers', () => {
-    assert.equal(normalizeSettings({ maxNewCategories: -3 }).maxNewCategories, 0);
-    assert.equal(normalizeSettings({ maxNewCategories: 99 }).maxNewCategories, 10);
-    assert.equal(normalizeSettings({ maxNewCategories: '4' }).maxNewCategories, 4);
-    assert.equal(normalizeSettings({ maxNewCategories: 'lots' }).maxNewCategories, 2);
-  });
-
-  it('trims the key and extra instructions', () => {
-    const s = normalizeSettings({ apiKey: ' k ', extraInstructions: ' be brief \n' });
+  it('trims the key', () => {
+    const s = normalizeSettings({ apiKey: ' k ' });
     assert.equal(s.apiKey, 'k');
-    assert.equal(s.extraInstructions, 'be brief');
+  });
+
+  it('keeps a custom Sort prompt', () => {
+    assert.equal(normalizeSettings({ sortPrompt: '  Group by lesson  ' }).sortPrompt, 'Group by lesson');
   });
 });
 
@@ -101,11 +76,10 @@ describe('loadSettings', () => {
   });
 
   it('normalizes what is stored', async () => {
-    const sync = fakeSync({ [SETTINGS_KEY]: { provider: 'openai', apiKey: 'k', maxNewCategories: 50 } });
+    const sync = fakeSync({ [SETTINGS_KEY]: { provider: 'openai', apiKey: 'k' } });
     const s = await loadSettings(sync);
     assert.equal(s.provider, 'openai');
     assert.equal(s.model, 'gpt-5-mini');
-    assert.equal(s.maxNewCategories, 10);
   });
 
   it('migrates a legacy top-level apiKey into settings and removes it', async () => {
@@ -126,12 +100,16 @@ describe('loadSettings', () => {
 });
 
 describe('saveSettings', () => {
+  it('drops fields left over from earlier versions', () => {
+    const s = normalizeSettings({ taxonomy: ['A'], maxNewCategories: 3, extraInstructions: 'x', sort: {} });
+    assert.deepEqual(Object.keys(s).sort(), ['apiKey', 'baseUrl', 'model', 'provider', 'sortPrompt']);
+  });
+
   it('merges a partial over the stored settings and normalizes', async () => {
     const sync = fakeSync({ [SETTINGS_KEY]: { provider: 'openai', apiKey: 'k', model: 'gpt-5-nano' } });
-    const saved = await saveSettings({ maxNewCategories: 3, taxonomy: ['A', 'B'] }, sync);
+    const saved = await saveSettings({ sortPrompt: 'Group by lesson' }, sync);
     assert.equal(saved.model, 'gpt-5-nano');
-    assert.equal(saved.maxNewCategories, 3);
-    assert.deepEqual(sync.store[SETTINGS_KEY].taxonomy, ['A', 'B']);
+    assert.equal(sync.store[SETTINGS_KEY].sortPrompt, 'Group by lesson');
   });
 
   it('does not carry the old provider URL and model across a provider switch', async () => {
@@ -145,25 +123,5 @@ describe('saveSettings', () => {
     const sync = fakeSync();
     const saved = await saveSettings({ provider: 'openrouter', apiKey: 'k', model: 'openai/gpt-5-nano' }, sync);
     assert.equal(saved.model, 'openai/gpt-5-nano');
-  });
-});
-
-describe('settings.sort', () => {
-  it('defaults to the sorter\'s defaults', () => {
-    assert.deepEqual(DEFAULT_SETTINGS.sort, SORT_DEFAULTS);
-    assert.deepEqual(normalizeSettings({}).sort, SORT_DEFAULTS);
-  });
-
-  it('keeps whitelisted values and drops anything else back to the default', () => {
-    const s = normalizeSettings({ sort: { withinGroup: 'title', inProgress: 'nope', groupOrder: 'size' } });
-    assert.deepEqual(s.sort, { withinGroup: 'title', inProgress: 'top', groupOrder: 'size' });
-    assert.deepEqual(normalizeSettings({ sort: 'garbage' }).sort, SORT_DEFAULTS);
-  });
-
-  it('round-trips through saveSettings and loadSettings', async () => {
-    const sync = fakeSync();
-    await saveSettings({ sort: { inProgress: 'within' } }, sync);
-    const s = await loadSettings(sync);
-    assert.deepEqual(s.sort, { ...SORT_DEFAULTS, inProgress: 'within' });
   });
 });

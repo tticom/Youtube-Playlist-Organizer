@@ -86,10 +86,12 @@ describe('WLViewSort.ensureManual', () => {
     const clicks = [];
     const document = {
       querySelector: () => ({ textContent: 'Date added', click() { clicks.push('chip'); } }),
-      querySelectorAll: () => [
-        { textContent: 'Manual', getClientRects: () => [], click() { clicks.push('hidden Manual'); } },
-        { textContent: 'Date added', getClientRects: () => [], click() {} },
-      ],
+      querySelectorAll: (sel) => (sel === SELECTORS.SORT_MENU_ITEMS
+        ? [
+            { textContent: 'Manual', getClientRects: () => [], click() { clicks.push('hidden Manual'); } },
+            { textContent: 'Date added', getClientRects: () => [], click() {} },
+          ]
+        : []),
     };
     const sort = loadGlobal('content/viewsort.js', 'WLViewSort', { document, SELECTORS });
     assert.equal(await sort.ensureManual({ timeoutMs: 50 }), 'failed');
@@ -102,6 +104,29 @@ describe('WLViewSort.ensureManual', () => {
     stuck.WLViewSort._sortMenu = () => [{ textContent: 'Manual', click() { clicks.push('ignored'); } }];
     assert.equal(await stuck.WLViewSort.ensureManual({ timeoutMs: 50 }), 'failed');
     assert.deepEqual(clicks, ['ignored']);
+  });
+  it('ignores a sort chip inside a hidden cached SPA page and picks the visible one', async () => {
+    const clicks = [];
+    const hiddenChip = {
+      textContent: 'Date added (newest)',
+      closest: () => ({}),
+      getClientRects: () => [],
+      click() { clicks.push('hidden'); },
+    };
+    const visibleChip = {
+      textContent: 'Manual',
+      closest: () => null,
+      getClientRects: () => [{}],
+      click() { clicks.push('visible'); },
+    };
+    const document = {
+      querySelector: () => hiddenChip,
+      querySelectorAll: (sel) => (sel === SELECTORS.SORT_CHIP ? [hiddenChip, visibleChip] : []),
+    };
+    const sort = loadGlobal('content/viewsort.js', 'WLViewSort', { document, SELECTORS });
+    assert.equal(sort.current(), 'Manual');
+    assert.equal(await sort.ensureManual(), 'manual');
+    assert.deepEqual(clicks, []);
   });
 });
 

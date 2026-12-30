@@ -1,8 +1,35 @@
 // tests/classify.test.js
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPrompt, parseClusters, categorizeVideos, listModels } from '../lib/classify.js';
-import { TAXONOMY } from '../lib/taxonomy.js';
+import { buildPrompt, parseClusters, categorizeVideos, orderForLearning, listModels } from '../lib/classify.js';
+
+describe('orderForLearning', () => {
+  const settings = { provider: 'openai', apiKey: 'test-key', model: 'test-model' };
+  const videos = [
+    video({ id: 'same', setVideoId: 'later', title: 'Guitar lesson 2' }),
+    video({ id: 'same', setVideoId: 'first', title: 'Guitar lesson 1' }),
+    video({ id: 'ghost', setVideoId: 'ghost', unavailable: true }),
+  ];
+  const response = (ids) => async () => ({
+    ok: true,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify({ orderedIds: ids }) } }] }),
+  });
+
+  it('orders by playlist entry ID and retains unavailable entries at the end', async () => {
+    const order = await orderForLearning(settings, videos, response(['first', 'later']));
+    assert.deepEqual(order.map(v => v.setVideoId), ['first', 'later', 'ghost']);
+    assert.deepEqual(videos.map(v => v.setVideoId), ['later', 'first', 'ghost']);
+  });
+
+  it('rejects an incomplete model answer', async () => {
+    await assert.rejects(orderForLearning(settings, videos, response(['first', 'first'])), /omitted or duplicated/);
+  });
+
+  it('rejects a playlist beyond the supported size before calling the model', async () => {
+    const many = Array.from({ length: 151 }, (_, i) => video({ id: String(i), setVideoId: String(i) }));
+    await assert.rejects(orderForLearning(settings, many, () => { throw new Error('called'); }), /up to 150/);
+  });
+});
 
 function video(overrides = {}) {
   return {
@@ -14,17 +41,17 @@ function video(overrides = {}) {
 }
 
 describe('buildPrompt', () => {
-  it('lists every taxonomy category', () => {
-    const prompt = buildPrompt([video()]);
-    for (const name of TAXONOMY) assert.ok(prompt.includes(name), `missing ${name}`);
+  it('uses a Sort prompt with durations and no legacy category limit', () => {
+    const prompt = buildPrompt([video({ duration: 120 })], { sortPrompt: 'Longest first.' });
+    assert.ok(prompt.includes('Longest first.'));
+    assert.ok(prompt.includes('"durationSeconds":120'));
+    assert.ok(!prompt.includes('at most 2 new categories'));
   });
-
   it('includes id, title, channel and category for each video', () => {
     const prompt = buildPrompt([video({ id: 'abc', title: 'Sushi', channel: 'Atlas Obscura' })]);
     assert.ok(prompt.includes('abc'));
     assert.ok(prompt.includes('Sushi'));
     assert.ok(prompt.includes('Atlas Obscura'));
-    assert.ok(prompt.includes('Science & Technology'));
   });
 
   it('omits the category field when enrichment failed', () => {
@@ -43,19 +70,6 @@ describe('buildPrompt', () => {
     assert.ok(!prompt.includes('ghost'));
   });
 
-  it('uses a custom taxonomy and new-category limit when given', () => {
-    const prompt = buildPrompt([video()], { taxonomy: ['Knitting', 'Woodwork'], maxNewCategories: 0 });
-    assert.ok(prompt.includes('- Knitting\n- Woodwork'));
-    assert.ok(prompt.includes('at most 0 new categories'));
-    assert.ok(!prompt.includes('Music'));
-  });
-
-  it('appends extra instructions only when non-empty', () => {
-    const withExtra = buildPrompt([video()], { extraInstructions: 'Keep cooking and baking separate' });
-    assert.ok(withExtra.includes('Additional instructions from the user:\nKeep cooking and baking separate'));
-    const without = buildPrompt([video()], { extraInstructions: '   ' });
-    assert.ok(!without.includes('Additional instructions'));
-  });
 });
 
 describe('parseClusters', () => {
@@ -147,7 +161,7 @@ describe('categorizeVideos', () => {
     assert.equal(result.clusters[0].name, 'Music');
   });
 
-  it('posts to an OpenAI-compatible chat/completions endpoint with a bearer token', async () => {
+  it('omits temperature for GPT-5/reasoning models on OpenAI chat/completions', async () => {
     const { fetchImpl, calls } = fakeFetch({ choices: [{ message: { role: 'assistant', content: CLUSTER_TEXT } }] });
     const settings = { provider: 'openai', apiKey: 'sk-test', baseUrl: '', model: 'gpt-5-nano' };
 
@@ -157,8 +171,75 @@ describe('categorizeVideos', () => {
     assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-test');
     assert.equal(calls[0].init.headers['x-api-key'], undefined);
     assert.equal(calls[0].body.model, 'gpt-5-nano');
-    assert.equal(calls[0].body.temperature, 0);
+    assert.equal('temperature' in calls[0].body, false);
     assert.equal(result.clusters[0].videoIds[0], 'v1');
+  });
+
+  it('sends temperature 0 for standard chat models and retries without it if rejected', async () => {
+    let attempt = 0;
+    const bodies = [];
+    const fetchImpl = async (_url, init) => {
+      attempt++;
+      bodies.push(JSON.parse(init.body));
+      if (attempt === 1) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => '{"error":{"message":"Unsupported value: temperature does not support 0"}}',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: CLUSTER_TEXT } }] }),
+      };
+    };
+
+    const result = await categorizeVideos({ provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o-mini' }, [video()], fetchImpl);
+
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0].temperature, 0);
+    assert.equal('temperature' in bodies[1], false);
+    assert.equal(result.clusters[0].name, 'Music');
+  });
+
+  it('parses JSON wrapped in prose without code fences', () => {
+    const result = parseClusters('Here is the grouping:\n{"clusters":[{"name":"Music","videoIds":["a"]}]}\nDone.');
+    assert.equal(result.clusters[0].name, 'Music');
+  });
+
+  it('chunks large playlists and merges categories that share a name', async () => {
+    const many = Array.from({ length: 155 }, (_, i) => video({ id: `v${i}`, title: `Video ${i}` }));
+    let callIdx = 0;
+    const prompts = [];
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      prompts.push(body.messages[0].content);
+      const slice = callIdx === 0 ? many.slice(0, 150) : many.slice(150);
+      const name = callIdx === 0 ? 'Gaming' : 'gaming';
+      callIdx++;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          content: [{ type: 'text', text: JSON.stringify({ clusters: [{ name, videoIds: slice.map(v => v.id) }] }) }],
+        }),
+      };
+    };
+
+    const result = await categorizeVideos({ provider: 'anthropic', apiKey: 'k' }, many, fetchImpl);
+
+    assert.equal(prompts.length, 2);
+    assert.equal(result.clusters.length, 1);
+    assert.equal(result.clusters[0].videoIds.length, 155);
+  });
+
+  it('surfaces a clear error when output is truncated by token limit', async () => {
+    const { fetchImpl } = fakeFetch({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"clusters":[' }] });
+    await assert.rejects(
+      categorizeVideos({ provider: 'anthropic', apiKey: 'k' }, [video()], fetchImpl),
+      /truncated/i,
+    );
   });
 
   it('omits the Authorization header for a keyless provider and honours a custom base URL', async () => {
@@ -170,21 +251,6 @@ describe('categorizeVideos', () => {
     assert.equal(calls[0].url, 'http://box.local:11434/v1/chat/completions');
     assert.equal(calls[0].init.headers.Authorization, undefined);
     assert.equal(calls[0].body.model, 'llama3.2');
-  });
-
-  it('passes the taxonomy and extra instructions from settings into the prompt', async () => {
-    const { fetchImpl, calls } = fakeFetch({ content: [{ text: CLUSTER_TEXT }] });
-    const settings = {
-      provider: 'anthropic', apiKey: 'k', taxonomy: ['Knitting'], maxNewCategories: 1,
-      extraInstructions: 'Be terse',
-    };
-
-    await categorizeVideos(settings, [video()], fetchImpl);
-
-    const content = calls[0].body.messages[0].content;
-    assert.ok(content.includes('- Knitting'));
-    assert.ok(content.includes('at most 1 new'));
-    assert.ok(content.includes('Be terse'));
   });
 
   it('rejects before fetching when a key-requiring provider has no key', async () => {
@@ -255,6 +321,14 @@ describe('listModels', () => {
   it('does not require a model to be chosen yet', async () => {
     const { fetchImpl } = fakeFetch({ data: [{ id: 'm' }] });
     assert.deepEqual(await listModels({ provider: 'custom', apiKey: 'k', baseUrl: 'https://x.test/v1' }, fetchImpl), ['m']);
+  });
+
+  it('strips models/ prefixes from Gemini listModels responses', async () => {
+    const { fetchImpl } = fakeFetch({
+      data: [{ id: 'models/gemini-2.5-pro' }, { id: 'models/gemini-2.5-flash' }],
+    });
+    const models = await listModels({ provider: 'gemini', apiKey: 'g-key' }, fetchImpl);
+    assert.deepEqual(models, ['gemini-2.5-flash', 'gemini-2.5-pro']);
   });
 
   it('surfaces non-OK responses with the provider label', async () => {

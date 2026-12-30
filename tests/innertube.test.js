@@ -32,6 +32,12 @@ describe('WLInnerTube.parseConfig', () => {
     assert.equal(config.clientName, 'WEB');
   });
 
+  it('accepts unquoted numeric SESSION_INDEX and captures VISITOR_DATA', () => {
+    const config = load().parseConfig('{"INNERTUBE_API_KEY":"k","SESSION_INDEX":2,"VISITOR_DATA":"vis123"}');
+    assert.equal(config.sessionIndex, '2');
+    assert.equal(config.visitorData, 'vis123');
+  });
+
   it('returns null for missing fields rather than throwing', () => {
     const config = load().parseConfig('nothing useful here');
     assert.equal(config.apiKey, null);
@@ -259,6 +265,27 @@ describe('WLInnerTube.call', () => {
     assert.match(seenRequest.url, /key=scraped-key/, 'URL should contain the scraped API key');
     assert.equal(seenRequest.body.context.client.clientVersion, '2.26.0', 'body should contain the scraped client version');
   });
+
+  it('throws InnerTubeError instead of fetching ?key=null when apiKey is missing', async () => {
+    let fetched = false;
+    const api = load({
+      fetch: async () => { fetched = true; return { ok: true, status: 200, json: async () => ({}) }; },
+      document: { cookie: 'SAPISID=secret', querySelectorAll: () => [], documentElement: { innerHTML: '' } },
+    });
+    await assert.rejects(() => api.call('browse', {}), /API config/i);
+    assert.equal(fetched, false);
+  });
+
+  it('forwards X-Goog-Visitor-Id when VISITOR_DATA is present', async () => {
+    let headers = null;
+    const api = apiWithFetch(async (_url, options) => {
+      headers = options.headers;
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    api._config.visitorData = 'Cgt2aXNpdG9y';
+    await api.call('player', { videoId: 'v1' });
+    assert.equal(headers['X-Goog-Visitor-Id'], 'Cgt2aXNpdG9y');
+  });
 });
 
 describe('WLInnerTube.pageAll', () => {
@@ -280,7 +307,7 @@ describe('WLInnerTube.pageAll', () => {
     assert.deepEqual([...result.map(p => p.id)], [1, 2, 3]);
   });
 
-  it('stops when a continuation token repeats', async () => {
+  it('rejects a read when a continuation token repeats', async () => {
     const stuck = { id: 'x', continuationItemRenderer: { continuationCommand: { token: 'same' } } };
     const api = load({
       fetch: async () => ({ ok: true, status: 200, json: async () => stuck }),
@@ -288,7 +315,39 @@ describe('WLInnerTube.pageAll', () => {
     });
     api._config = { apiKey: 'K', clientName: 'WEB', clientVersion: '2.0' };
 
-    const result = await api.pageAll({ browseId: 'VLWL' });
-    assert.equal(result.length, 2, 'should stop once the token repeats');
+    await assert.rejects(() => api.pageAll({ browseId: 'VLWL' }), /repeated a playlist continuation token/);
+  });
+
+  it('stops paging early when shouldContinue returns false', async () => {
+    const pages = [
+      { id: 1, continuationItemRenderer: { continuationCommand: { token: 't1' } } },
+      { id: 2, continuationItemRenderer: { continuationCommand: { token: 't2' } } },
+    ];
+    let calls = 0;
+    const api = load({
+      fetch: async () => ({ ok: true, status: 200, json: async () => pages[calls++] }),
+      document: { cookie: 'SAPISID=secret' },
+    });
+    api._config = { apiKey: 'K', clientName: 'WEB', clientVersion: '2.0' };
+
+    const result = await api.pageAll({ browseId: 'VLWL' }, 50, () => false);
+    assert.equal(result.length, 1);
+    assert.equal(calls, 1);
+  });
+
+  it('rejects a read that reaches the page limit with more videos remaining', async () => {
+    let calls = 0;
+    const api = load({
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ continuationItemRenderer: { continuationCommand: { token: `t${++calls}` } } }),
+      }),
+      document: { cookie: 'SAPISID=secret' },
+    });
+    api._config = { apiKey: 'K', clientName: 'WEB', clientVersion: '2.0' };
+
+    await assert.rejects(() => api.pageAll({ browseId: 'VLWL' }, 2), /2-page read limit/);
+    assert.equal(calls, 2);
   });
 });

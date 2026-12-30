@@ -2,7 +2,6 @@
 // background; build.sh copies lib/ into both dist layouts for this reason.
 import { PROVIDERS, MODEL_GUIDANCE, getProvider, pickRecommended } from '../lib/providers.js';
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '../lib/settings.js';
-import { SORT_CHOICES } from '../lib/sort.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -54,16 +53,8 @@ const els = {
   loadModels: $('#load-models-btn'),
   guidance: $('#model-guidance'),
   hint: $('#provider-hint'),
-  taxonomy: $('#taxonomy'),
-  resetTaxonomy: $('#reset-taxonomy-btn'),
-  maxNew: $('#max-new'),
-  extra: $('#extra'),
-  sort: {
-    withinGroup: $('#sort-within-group'),
-    groupOrder: $('#sort-group-order'),
-  },
-  // Two-valued, so a checkbox: checked is 'top', unchecked is 'within'.
-  sortInProgress: $('#sort-in-progress'),
+  sortPrompt: $('#sort-prompt'),
+  resetPrompt: $('#reset-prompt-btn'),
   save: $('#save-btn'),
   status: $('#status'),
 };
@@ -116,13 +107,7 @@ function formSettings() {
     apiKey: els.apiKey.value.trim(),
     baseUrl: SHOW_URL_FOR.has(provider.id) ? els.baseUrl.value.trim() : '',
     model: currentModel(),
-    taxonomy: els.taxonomy.value.split('\n'),
-    maxNewCategories: els.maxNew.value,
-    extraInstructions: els.extra.value,
-    sort: {
-      ...Object.fromEntries(Object.entries(els.sort).map(([key, el]) => [key, el.value])),
-      inProgress: els.sortInProgress.checked ? 'top' : 'within',
-    },
+    sortPrompt: els.sortPrompt.value,
   };
 }
 
@@ -143,11 +128,7 @@ function render(settings) {
   // Until the user loads the list, the select just shows the one saved model.
   fillModels(settings.model ? [settings.model] : [], settings.model, null);
   if (!settings.model) useModelText('');
-  els.taxonomy.value = settings.taxonomy.join('\n');
-  els.maxNew.value = settings.maxNewCategories;
-  els.extra.value = settings.extraInstructions;
-  for (const [key, el] of Object.entries(els.sort)) el.value = settings.sort[key];
-  els.sortInProgress.checked = settings.sort.inProgress === 'top';
+  els.sortPrompt.value = settings.sortPrompt;
 }
 
 for (const p of PROVIDERS) {
@@ -155,14 +136,6 @@ for (const p of PROVIDERS) {
   opt.value = p.id;
   opt.textContent = p.label;
   els.provider.append(opt);
-}
-for (const [key, el] of Object.entries(els.sort)) {
-  for (const { value, label } of SORT_CHOICES[key]) {
-    const opt = document.createElement('option');
-    opt.value = value;
-    opt.textContent = label;
-    el.append(opt);
-  }
 }
 els.guidance.textContent = MODEL_GUIDANCE;
 
@@ -199,8 +172,8 @@ els.loadModels.addEventListener('click', async () => {
   }
 });
 
-els.resetTaxonomy.addEventListener('click', () => {
-  els.taxonomy.value = DEFAULT_SETTINGS.taxonomy.join('\n');
+els.resetPrompt.addEventListener('click', () => {
+  els.sortPrompt.value = DEFAULT_SETTINGS.sortPrompt;
 });
 
 $('#settings-form').addEventListener('submit', async (event) => {

@@ -27,10 +27,11 @@ const WLInnerTube = {
       clientName: pick(/"INNERTUBE_CLIENT_NAME":"(.*?)"/) || 'WEB',
       clientVersion: pick(/"INNERTUBE_CLIENT_VERSION":"(.*?)"/),
       delegatedSessionId: pick(/"DELEGATED_SESSION_ID":"(.*?)"/),
+      visitorData: pick(/"VISITOR_DATA":"(.*?)"/),
       // Which of the signed-in Google accounts this page belongs to. Every
       // account in the profile shares the SAPISID cookie, so without this
       // index InnerTube answers for account 0, the first one signed in.
-      sessionIndex: pick(/"SESSION_INDEX":"(\d+)"/) || '0',
+      sessionIndex: pick(/"SESSION_INDEX":\s*"?(\d+)"?/) || '0',
     };
   },
 
@@ -40,10 +41,14 @@ const WLInnerTube = {
 
     const scripts = [...document.querySelectorAll('script')]
       .map(s => s.textContent || '')
-      .filter(t => t.includes('INNERTUBE_API_KEY'));
+      .filter(t => t.includes('INNERTUBE_API_KEY') || t.includes('SESSION_INDEX') || t.includes('DELEGATED_SESSION_ID'));
     const source = scripts.length ? scripts.join('\n') : document.documentElement.innerHTML;
 
-    this._config = this.parseConfig(source);
+    let config = this.parseConfig(source);
+    if (!config.apiKey && scripts.length) {
+      config = this.parseConfig(document.documentElement.innerHTML);
+    }
+    this._config = config;
     return this._config;
   },
 
@@ -107,6 +112,9 @@ const WLInnerTube = {
 
   async call(endpoint, body) {
     const config = this.getConfig();
+    if (!config.apiKey) {
+      throw new InnerTubeError(endpoint, 0, 'could not read YouTube API config from page — try reloading');
+    }
     const auth = await this.currentAuth();
     if (!auth) {
       throw new InnerTubeError(endpoint, 0, 'no readable SAPISID cookie — are you signed in?');
@@ -120,6 +128,7 @@ const WLInnerTube = {
       'X-Youtube-Client-Version': config.clientVersion || '',
     };
     if (config.delegatedSessionId) headers['X-Goog-PageId'] = config.delegatedSessionId;
+    if (config.visitorData) headers['X-Goog-Visitor-Id'] = config.visitorData;
 
     const url = `${this.ORIGIN}/youtubei/v1/${endpoint}?key=${config.apiKey}&prettyPrint=false`;
 
@@ -153,20 +162,27 @@ const WLInnerTube = {
   },
 
   /** Follow continuations, returning every page's raw response. */
-  async pageAll(body, maxPages = 20) {
+  async pageAll(body, maxPages = 50, shouldContinue = null) {
     const first = await this.call('browse', body);
     const pages = [first];
 
     let token = this.nextToken(first);
     const seen = new Set();
 
-    for (let page = 1; page < maxPages && token; page++) {
-      if (seen.has(token)) break;
+    let page = 1;
+    for (; page < maxPages && token; page++) {
+      if (shouldContinue && !shouldContinue(pages)) break;
+      if (seen.has(token)) {
+        throw new Error('YouTube repeated a playlist continuation token. Could not read the complete playlist; reload and try again.');
+      }
       seen.add(token);
 
       const next = await this.call('browse', { continuation: token });
       pages.push(next);
       token = this.nextToken(next);
+    }
+    if (page === maxPages && token) {
+      throw new Error(`Playlist exceeds the ${maxPages}-page read limit. Could not read the complete playlist; try a smaller playlist.`);
     }
     return pages;
   },

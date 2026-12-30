@@ -4,6 +4,63 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.7.9] - 2026-12-30
+
+### Added
+- A single Sort prompt for AI grouping and ordering, with an example that places Unclassified first and videos longest first within each category.
+- New ordered-video toolbar and store icon artwork.
+
+### Changed
+- Analyze and sort is labelled as an AI action, and the separate category and sort-default controls are removed from settings.
+- Choosing a sort now applies it straight away. The preview and its **Apply Sort** button are gone.
+- Removed Undo last sort from the Organize dialog.
+- Removed the preview's "treat as unwatched" eye control.
+
+### Fixed
+- The page observer now runs its work once per burst of changes instead of inside every change, so it can no longer loop without yielding and freeze the tab.
+- A group heading for a video with no id no longer fights another heading for the same row, and two groups with the same name no longer share one heading, which moved it back and forth forever.
+
+## [0.7.8] - 2026-12-22
+
+### Fixed
+- Apply learning-order and other sorts to owned playlists using only the move actions required by the current order, avoiding redundant playlist edits that YouTube can reject.
+
+## [0.7.7] - 2026-12-22
+
+### Added
+- Copy videos from a viewed playlist into an existing private playlist owned by the signed-in account, with a preview and checks for changed playlists, unavailable videos and existing entries.
+
+## [0.7.6] - 2026-12-22
+
+### Added
+- Sort a playlist by upload age, newest or oldest first, using YouTube's video dates. The same choices are available within AI topic groups.
+- Sort course videos into a likely learning sequence using the configured AI model, for playlists with up to 150 available videos.
+
+## [0.7.5] - 2026-12-16
+
+### Fixed
+- Refresh the playlist with a cache-bypassing tab reload after a confirmed sort or duplicate removal, so the updated list appears without pressing Ctrl+F5.
+
+## [0.7.4] - 2026-12-12
+
+### Added
+- **Remove duplicates** in Organize previews repeated video titles, keeps the first occurrence of each video ID, verifies the playlist has not changed, then removes later occurrences in one request. It clears stale headings and sort undo state.
+
+### Fixed
+- Reload an already-open YouTube tab when an extension update removes its content script's storage API, instead of recording repeated group-map and undo errors.
+
+## [0.7.3] - 2026-12-11
+
+### Fixed
+- **OpenAI default model (`gpt-5-mini`) & reasoning models**: omitted `temperature: 0` for GPT-5 and `o*`-series models (which reject custom temperature values with HTTP 400), with an automatic retry without `temperature` if any OpenAI-compatible endpoint rejects it.
+- **YouTube SPA cached-page interference**: `WLModal`, `WLViewSort`, and `WLHeadings` now ignore elements inside inactive `[hidden]` `<ytd-browse>` views, and `resetForNavigation()` removes old triggers when navigating between playlists so the **Organize** button and **Manual** sort switch keep working across SPA navigations.
+- **Trusted Types compatibility**: replaced all `.innerHTML` assignments in `content/modal.js` with `document.createElement` / `document.createElementNS` DOM construction, and updated the AI mode caption to reflect any configured provider.
+- **Gemini model listing**: stripped the `models/` prefix returned by Gemini's OpenAI-compatible `/models` endpoint so `pickRecommended()` matches `gemini-2.5-flash` and avoids recommending non-chat (embedding/TTS) models.
+- **Large playlists & response parsing**: chunked AI classification into batches of 150 videos (carrying forward discovered categories within `maxNewCategories`), surfaced token-truncation errors, parsed JSON wrapped in prose without code fences, raised `WLInnerTube.pageAll` to 50 pages (~5,000 videos) and reject truncated reads, supported `simpleText` titles, guarded missing YouTube API config and undefined `sendMessage` replies, aborted `applyOrder` polling immediately on non-succeeded `edit_playlist` statuses, and short-circuited multi-page polling when page 1 disagrees.
+- **Sticky preview heading layering**: added `z-index: 1` to `.wl-group-heading` so eye toggle buttons do not paint above sticky headers while scrolling.
+- **Safe apply**: verify the live playlist still contains the previewed videos before sending moves; stop if the read fails or the playlist changed.
+- **Windows builds**: keep shell scripts at LF line endings so Git Bash can run them on Windows checkouts.
+
 ## [0.7.2] - 2026-09-14
 
 ### Changed
@@ -55,7 +112,14 @@ First public release. Everything below landed between the last private build (0.
 
 Private development builds: InnerTube-based read and batched reorder, Anthropic-only classification, duration sort, heading injection that keeps YouTube's drag-to-reorder working, unlisted Firefox signing.
 
-[Unreleased]: https://github.com/dancormier/youtube-playlist-organizer/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/dancormier/youtube-playlist-organizer/compare/v0.7.9...HEAD
+[0.7.9]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.9
+[0.7.8]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.8
+[0.7.7]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.7
+[0.7.6]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.6
+[0.7.5]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.5
+[0.7.4]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.4
+[0.7.3]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.3
 [0.7.2]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.2
 [0.7.1]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.1
 [0.7.0]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.0

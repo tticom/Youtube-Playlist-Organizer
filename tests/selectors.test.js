@@ -8,7 +8,6 @@ describe('selectors', () => {
     const code = readFileSync('content/selectors.js', 'utf8');
     const required = [
       'PLAYLIST_ITEMS',
-      'VIDEO_TITLE',
       'VIDEO_LINK',
     ];
     for (const name of required) {

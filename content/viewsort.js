@@ -19,7 +19,11 @@ const WLViewSort = {
   MANUAL_LABEL: 'manual',
 
   chip() {
-    return document.querySelector(SELECTORS.SORT_CHIP);
+    const list = typeof document.querySelectorAll === 'function'
+      ? [...document.querySelectorAll(SELECTORS.SORT_CHIP)]
+      : [];
+    const candidates = list.length > 0 ? list : [document.querySelector(SELECTORS.SORT_CHIP)].filter(Boolean);
+    return candidates.find(el => this._visible(el)) || null;
   },
 
   /** The chip's current label, e.g. "Manual", or null when the page has no chip. */
@@ -38,8 +42,11 @@ const WLViewSort = {
     return typeof label === 'string' && this._normalize(label).toLowerCase().includes(this.MANUAL_LABEL);
   },
 
-  // Closed dropdowns can keep their items in the DOM; only laid-out ones count.
+  // Closed dropdowns and cached hidden YouTube SPA pages keep nodes in the DOM;
+  // only laid-out, non-hidden ones count.
   _visible(el) {
+    if (!el) return false;
+    if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
     return typeof el.getClientRects !== 'function' || el.getClientRects().length > 0;
   },
 

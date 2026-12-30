@@ -21,7 +21,7 @@ A clear description of the problem, and what you expected instead.
 - Browser and version (e.g. Firefox 143, Chrome 140):
 - Extension version (`chrome://extensions` or `about:addons` shows it):
 - Installed from: GitHub Release zip / built from source at commit … / store
-- Provider and model, if Analyze & sort is involved:
+- Provider and model, if Analyze and sort (AI) is involved:
 - Playlist: Watch Later or a regular playlist; roughly how many videos; is it on **Manual** sort?
 - Several Google accounts signed into this browser profile? yes / no
 

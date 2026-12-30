@@ -1,33 +1,55 @@
 # YouTube Playlist Organizer
 
-A browser extension that sorts a YouTube playlist — most usefully **Watch Later** — into topic groups using an AI model of your choice, or by duration, title or channel. Works in Firefox and Chrome.
+A browser extension that sorts a YouTube playlist — most usefully **Watch Later** — into topic groups or learning order using an AI model of your choice, or by duration, title, channel or upload age. Works in Firefox and Chrome.
 
 ## What it does
 
 - Adds an **Organize** button at the end of the playlist's filter-chip row (floating at the bottom right if that row is missing)
-- **Analyze & sort** — the model you configure groups videos into your categories. Needs an API key (or a local Ollama), takes a few seconds
+- **Analyze and sort (AI)** — the model groups and orders videos using your Sort prompt. Needs an API key (or a local Ollama), takes a few seconds
 - **Sort by duration** — shortest first. Local, instant, no API key
 - **Sort by title** — A to Z. Local, instant, no API key
 - **Sort by channel** — channel name A to Z, then title. Local, instant, no API key
-- Preview the result before applying and, in AI mode, mark a started video as unwatched so it sorts with the rest of its group
-- Applying switches the playlist to **Manual** sort if it is on another sort (a reorder only shows through the Manual view), sends every move in one batched request, then draws group headings into the playlist
+- **Sort by upload age** — newest or oldest upload first. Fetches each video's date from YouTube; no API key
+- **Sort by learning order (AI)** — puts course lessons in a likely first-to-last sequence using titles and channels. Supports up to 150 available videos; uses your configured AI model
+- **Remove duplicates** — lists later copies of the same video, then removes them when you confirm, keeping the first occurrence in playlist order. No API key
+- **Copy to my private playlist** — from a public playlist, enter the URL of a private playlist you own, review what will be copied, and confirm. Unavailable and already-present videos are skipped. Uses your signed-in YouTube session, without YouTube Data API quota.
+- Choosing a sort applies it to the playlist straight away: there is no preview step and no undo
+- Before moving anything, the extension switches the playlist to **Manual** sort if it is on another sort (a reorder only shows through the Manual view). It then sends the moves in one batched request and, after an AI topic sort, draws group headings into the playlist
 - A **Hide headings / Show headings** chip after Organize toggles the headings; they are dropped on their own once the playlist's videos change or you pick another sort in YouTube's own sort menu
 - **Clear headings** in the Organize dialog removes the headings for good
-- **Undo last sort** in the Organize dialog puts the playlist back in the order it had before the last apply (as long as no video was added or removed since)
 
-Videos less than 10% watched count as unwatched. YouTube marks a video partially watched after roughly two seconds, so a stricter threshold promoted far too many videos.
+Group headings show the time left to watch. Videos less than 10% watched count as unwatched: YouTube marks a video partially watched after roughly two seconds, so this threshold avoids treating a brief start as meaningful progress.
+
+## Quick start
+
+1. Install the extension and open its toolbar popup. Choose an AI provider and model, enter its API key if required, then edit the **Sort prompt** and click **Save**. The non-AI sorts need no provider setup.
+2. Open a YouTube playlist and click **Organize**. In Firefox, grant YouTube access in the popup and reload the playlist if Organize is missing.
+3. Choose **Analyze and sort (AI)** to use your prompt, or choose another sort mode. The playlist is reordered as soon as the sort is worked out. **Cancel** stops it only until the moves are sent.
+4. Use **Hide headings / Show headings** beside Organize to control the browser-only group labels after an AI sort.
+
+## Sort by learning order
+
+Use this for a playlist of lessons, such as a course or a tutorial series, that has ended up out of sequence.
+
+When you choose it, the extension sends your AI provider the title and channel of each available video, with an ID for its place in the playlist. The model is asked to keep lessons from the same course together, to put introductions and prerequisites before advanced lessons, and to follow episode numbers and series labels where the titles have them. Videos that are unrelated to each other should keep the order they already had. The extension then applies that order to the playlist straight away.
+
+The order is the model's best judgement from the names alone. It does not watch the videos or read their descriptions, and it does not use your Sort prompt. Vague or unnumbered titles can end up in the wrong place, so look through the result before you start the course.
+
+- It needs the same provider setup as Analyze and sort (AI).
+- It handles up to 150 available videos.
+- If the model's answer leaves out or repeats a video, nothing is moved and you see an error.
+- It adds no group headings, and removes any left by an earlier sort.
+
+![A private practice playlist of guitar lessons, with the Organize chip in the filter row](docs/screenshots/learning-order-sort.png)
 
 ## Screenshots
 
-![The preview after Analyze & sort: group headings with counts and time left, started videos with their position and the eye control, sort options above the list](docs/screenshots/modal.png)
 
 ![A playlist after applying: group headings drawn into the list, Organize and Hide headings chips in the filter row](docs/screenshots/headings.png)
 
-<img src="docs/screenshots/popup.png" width="444" alt="The settings popup: provider, model list, categories and sort defaults">
-
 ## Install from a release
 
-Store listings are planned. Until then, each [GitHub Release](https://github.com/dancormier/youtube-playlist-organizer/releases) carries two files:
+Store listings are planned. Until then, each [GitHub Release](https://github.com/tticom/Youtube-Playlist-Organizer/releases) carries two files:
 
 - `youtube-playlist-organizer-chrome-<version>.zip` — unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
 - `youtube-playlist-organizer-firefox-<version>-unsigned.xpi` — **not signed by Mozilla**, so release Firefox only loads it as a temporary add-on (`about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…**), which is removed on restart. For a permanent install, sign it yourself (below) or wait for the store listing.
@@ -85,23 +107,14 @@ Then reload any YouTube tabs that were already open. The grant does not apply re
 
 ## Setup
 
-Only **Analyze & sort** needs any of this; the duration, title and channel sorts work out of the box. Click the toolbar icon to open the popup:
+Only the AI sorts need any of this; the duration, title, channel and upload-age sorts work out of the box. Click the toolbar icon to open the popup:
 
 1. **Provider** — pick where the requests go (see the table below).
 2. **API key** — paste a key for that provider. The **Get a key** link opens the right page. Ollama needs no key.
 3. **Base URL** — only shown for Ollama and the custom option; leave the default unless your server lives elsewhere.
-4. **Model** — click **Load models** to fetch the provider's list. The one marked **(recommended)** is the cheapest tier that does the job; this task is labelling titles, so the smallest current model is enough. If listing fails, type a model id instead.
-5. **Categories** — one per line, top to bottom is the order groups appear in. **Reset to defaults** restores the built-in list.
-6. **Max new categories** — how many categories the model may invent when nothing on your list fits. `0` forces everything into your list (or **Other**).
-7. **Extra instructions** — free text passed to the model, e.g. "Keep cooking and baking separate".
-8. **Sort** — defaults for how **Analyze & sort** lays the playlist out. The preview shows the same controls above the list; changing one there re-sorts instantly (no second model call) and becomes the new default.
-9. **Save**.
-
-| Sort option | Choices | Notes |
-|---|---|---|
-| Within a group | Shortest first (default), Longest first, Playlist order, Title A–Z | Playlist order keeps the videos exactly as they sit in the playlist today |
-| Group in progress | Checked (default) or unchecked | Checked puts every started video in its own **In progress** group at the top, least time left first. Unchecked keeps each one inside its category, first within the group, least time left first |
-| Group order | My category order (default), Largest group first, Smallest group first, Alphabetical | Size ties keep your category order. **Other** is always the last group and **Unavailable** always comes after it, whichever you pick |
+4. **Model** — click **Load models** to fetch the provider's list. If listing fails, type a model id instead.
+5. **Sort prompt** — write your grouping and ordering rules here. The supplied example puts **Unclassified** first, then Guitar & Music tuition, News, Science, History, Entertainment, and Biblical & Mystical & Esoteric topics. It asks for videos within each category to run longest to shortest and lets the model create additional categories. Edit the text to change any of these rules; **Reset to example** restores it. The model interprets the prompt and its result is applied directly; if it misses your instructions, edit the prompt and sort again.
+6. **Save**.
 
 ## Providers
 
@@ -119,18 +132,18 @@ Your key is stored in the browser's extension sync storage and is only ever sent
 ## Limitations
 
 - **It uses YouTube's unofficial InnerTube API**, the one the page itself calls. Google does not endorse this, and YouTube can change it and break the extension at any time.
-- **Reordering writes to the real playlist.** **Undo last sort** restores the order from before the most recent apply, and only that one; it is refused once a video has been added or removed.
+- **Reordering writes to the real playlist, immediately and with no undo.** To keep the original order, use **Copy to my private playlist** and sort the copy.
+- **Removing duplicates deletes playlist entries.** It requires a separate Remove click. Entries without a video ID are skipped because duplicates cannot be identified reliably.
 - **Group headings exist only in your browser.** The extension draws them; YouTube stores nothing but the new order, so other devices see the order without the headings.
-- **Playlists over ~2,000 videos are silently truncated.** Reading stops after 20 pages and the result looks complete.
-- **The Manual sort switch relies on YouTube's menu order.** Before applying, the extension opens the playlist's sort menu and picks its first entry, which YouTube lists as Manual in every language. If YouTube ever reorders that menu, pick Manual yourself before applying.
-- **"Treat as unwatched" only affects sorting.** It cannot clear YouTube's red progress bar (see [ARCHITECTURE.md](ARCHITECTURE.md) for why).
+- **Playlists over ~5,000 videos exceed the 50-page read limit.** The extension shows an error and will not sort a partial playlist.
+- **The Manual sort switch relies on YouTube's menu order.** Before moving anything, the extension opens the playlist's sort menu and picks its first entry, which YouTube lists as Manual in every language. If YouTube ever reorders that menu, pick Manual yourself before sorting.
 - **Titles and channel names are sent to the AI provider you configure**, on your key, at your cost.
 - **Several Google accounts in one browser profile:** the extension reads the account index from the page (`SESSION_INDEX`) and addresses that account. Brand/channel accounts go through `DELEGATED_SESSION_ID`. If a playlist ever shows another account's videos, open an issue with the account setup.
 - **Self-distributed Firefox builds do not auto-update.**
 
 ## Privacy
 
-The extension has no server and collects nothing. Settings (including your API key) stay in the browser's extension storage; video titles go to the provider you chose; YouTube calls use your existing session. Details in [PRIVACY.md](PRIVACY.md).
+The extension has no developer-operated server or telemetry. Settings (including your API key) stay in the browser's extension storage; video titles go to the provider you chose when you run Analyze and sort (AI); YouTube calls use your existing session. Details in [PRIVACY.md](PRIVACY.md).
 
 ## Development
 
@@ -151,12 +164,11 @@ content/     globals, NOT ES modules, load-ordered by the manifest
   innertube.js   WLInnerTube config scrape, SAPISIDHASH, call(), paging
   playlist.js    WLPlaylist  read() -> Video[], applyOrder()
   enrich.js      WLEnrich    player calls, concurrency 6, best-effort
-  storage.js     WLStorage   overrides + group map, serialized writes
-  modal.js       WLModal     Organize trigger (chip row or floating) and modal, all UI
+  storage.js     WLStorage   group map, serialized writes
+  modal.js       WLModal     Organize trigger (chip row or floating) and dialog, all UI
   headings.js    WLHeadings  group heading injection
   panel.js       WLPanel     orchestration, SPA lifecycle
 lib/         ES modules, shared by the background and the popup
-  taxonomy.js    default categories
   providers.js   PROVIDERS table, model recommendation
   settings.js    defaults, normalization, storage, legacy-key migration
   sort.js        ordering
@@ -182,11 +194,9 @@ These break the extension at runtime while the tests still pass:
 
 The extension talks to **InnerTube**, YouTube's own internal API, from a content script. The `SAPISID` cookie is readable there, so requests are authenticated with a `SAPISIDHASH` header and no extra permissions are required.
 
-Reordering sends every move in a single `browse/edit_playlist` call. Reads are cached server-side and lag a successful write by around a second, so `applyOrder` polls until the new order appears.
+Reordering plans only the moves needed to reach the new order and sends them in one `browse/edit_playlist` call. Reads are cached server-side and lag a successful write by around a second, so `applyOrder` polls until the new order appears.
 
-Classification is one prompt per playlist: titles, channel names and YouTube's own category label, plus your category list and instructions. The background sends it to the configured provider (Anthropic's Messages API or any OpenAI-compatible chat endpoint), parses the JSON clusters, and orders the result: in-progress videos first, then your categories top to bottom, then anything the model invented, then **Other** and **Unavailable**.
-
-**Marking a video unwatched cannot clear YouTube's red progress bar.** That needs a `feedbackToken` from the watch-history feed, and neither paging nor searching that feed can reach an arbitrary video. The toggle only affects how this extension sorts.
+Analyze and sort (AI) sends your Sort prompt with video titles, channel names, durations and YouTube's own category hints to the configured provider (Anthropic's Messages API or an OpenAI-compatible chat endpoint). The model returns ordered categories and video IDs. The extension puts Unclassified first and unavailable videos last, and preserves the model's order for the other groups and videos. Playlists over 150 available videos are analyzed in batches, so category order may vary between batches.
 
 ## Licence
 

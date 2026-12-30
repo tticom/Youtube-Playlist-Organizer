@@ -16,8 +16,8 @@ Describe the behaviour you want. If it is a new sort or grouping, say what order
 
 ## Alternatives you considered
 
-Anything you tried with the existing sort options, categories, or extra instructions.
+Anything you tried in the Sort prompt or with another sort mode.
 
 ## Scope check
 
-The README's **Limitations** section lists things YouTube's API does not allow (clearing the red progress bar, playlists over ~2,000 videos, headings on other devices). If your request touches one of those, say so; it may still be worth discussing.
+The README's **Limitations** section lists things YouTube's API does not allow (clearing the red progress bar and headings on other devices) and the playlist read limit. If your request touches one of those, say so; it may still be worth discussing.

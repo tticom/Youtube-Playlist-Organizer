@@ -21,7 +21,6 @@
   --wl-text: #0f0f0f;
   --wl-text-2: #606060;
   --wl-layer-2: rgba(0, 0, 0, 0.1);
-  --wl-in-progress: #b3261e;
 
   position: absolute;
   /* Sits the heading's bottom edge on the item's top edge. Doing it with
@@ -51,10 +50,7 @@ html[dark] .wl-playlist-heading {
   --wl-text: #fff;
   --wl-text-2: #aaa;
   --wl-layer-2: rgba(255, 255, 255, 0.2);
-  --wl-in-progress: #ff8a80;
 }
-
-.wl-playlist-heading.wl-in-progress { color: var(--wl-in-progress); }
 
 .wl-playlist-heading .wl-heading-meta {
   flex-basis: 100%;

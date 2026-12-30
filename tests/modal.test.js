@@ -2,12 +2,19 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadGlobal } from './helpers/load-global.js';
-import { SORT_CHOICES } from '../lib/sort.js';
 
 const load = () => loadGlobal('content/modal.js', 'WLModal', { document: undefined });
-// showPreview reads WLHeadings at click time for the per-group unwatched total.
-const realHeadings = () => loadGlobal('content/headings.js', 'WLHeadings', {
-  document: undefined, MutationObserver: class { observe() {} disconnect() {} },
+
+describe('WLModal.showError', () => {
+  it('reloads a stale tab when an extension action loses its context', () => {
+    let reloads = 0;
+    const modal = loadGlobal('content/modal.js', 'WLModal', {
+      document: undefined,
+      location: { reload() { reloads++; } },
+    });
+    modal.showError('Extension context invalidated.');
+    assert.equal(reloads, 1);
+  });
 });
 
 function video(overrides = {}) {
@@ -16,118 +23,6 @@ function video(overrides = {}) {
     cluster: 'Music', unavailable: false, ...overrides,
   };
 }
-
-describe('WLModal.toGroups', () => {
-  it('returns an empty array for an empty order', () => {
-    assert.deepEqual([...load().toGroups([])], []);
-  });
-
-  it('groups consecutive videos sharing a cluster', () => {
-    const groups = load().toGroups([
-      video({ id: 'a', cluster: 'Music' }),
-      video({ id: 'b', cluster: 'Music' }),
-      video({ id: 'c', cluster: 'Tech & AI' }),
-    ]);
-    assert.equal(groups.length, 2);
-    assert.deepEqual([...groups[0].videos.map(v => v.id)], ['a', 'b']);
-    assert.equal(groups[1].name, 'Tech & AI');
-  });
-
-  it('labels the null cluster as in progress', () => {
-    const modal = load();
-    assert.equal(modal.toGroups([video({ cluster: null })])[0].name, modal.IN_PROGRESS_LABEL);
-  });
-
-  it('treats a video with no cluster property as its own unlabelled group', () => {
-    // buildDurationSortOrder returns videos with no cluster key at all.
-    const groups = load().toGroups([{ id: 'a', title: 'T', duration: 60 }]);
-    assert.equal(groups.length, 1);
-    assert.equal(groups[0].name, null, 'duration mode must not render a heading');
-  });
-
-  it('starts a new group when a cluster name repeats non-consecutively', () => {
-    const groups = load().toGroups([
-      video({ id: 'a', cluster: 'Music' }),
-      video({ id: 'b', cluster: 'Tech & AI' }),
-      video({ id: 'c', cluster: 'Music' }),
-    ]);
-    assert.equal(groups.length, 3);
-  });
-});
-
-describe('WLModal.formatDuration', () => {
-  it('formats under an hour as m:ss', () => { assert.equal(load().formatDuration(125), '2:05'); });
-  it('formats an hour or more as h:mm:ss', () => { assert.equal(load().formatDuration(3725), '1:02:05'); });
-  it('formats zero', () => { assert.equal(load().formatDuration(0), '0:00'); });
-  it('pads seconds below ten', () => { assert.equal(load().formatDuration(65), '1:05'); });
-});
-
-describe('WLModal.metaFor', () => {
-  it('shows watched position over total for in-progress videos', () => {
-    assert.equal(load().metaFor(video({ cluster: null, duration: 600, percentWatched: 50 })), '5:00 / 10:00');
-  });
-
-  it('shows only the total for a started video the user marked unwatched', () => {
-    // The pressed eye already marks the override; "0:00 / 10:00" read as a bug.
-    assert.equal(load().metaFor(video({ cluster: 'Music', inProgress: false, duration: 600, percentWatched: 50 })), '10:00');
-  });
-
-  it('shows the real position in a simple (non-AI) sort, where no override exists', () => {
-    const v = { id: 'a', title: 't', channel: 'c', duration: 600, percentWatched: 50, unavailable: false };
-    assert.equal(load().metaFor(v), '5:00 / 10:00');
-  });
-
-  it('shows total duration for unwatched videos', () => {
-    assert.equal(load().metaFor(video({ duration: 600 })), '10:00');
-  });
-
-  it('treats a video under the 10% watched threshold as plain unwatched', () => {
-    // Regression: the sorter zeroes progress under WATCHED_THRESHOLD, so such a
-    // video arrived as not-in-progress and showed "0:00 / 10:00" with a pressed
-    // "undo" button that could not change anything.
-    const modal = load();
-    assert.equal(modal.metaFor(video({ duration: 600, percentWatched: 5, inProgress: false, cluster: 'Music' })), '10:00');
-    assert.equal(modal.hasWatchTime(video({ duration: 600, percentWatched: 5, inProgress: false, cluster: 'Music' })), false);
-  });
-
-  it('shows a marker for unavailable videos', () => {
-    assert.equal(load().metaFor(video({ unavailable: true })), 'unavailable');
-  });
-
-  it('never produces NaN when percentWatched is missing', () => {
-    // Regression: the old panel read a deleted `progress` field and rendered NaN:NaN.
-    assert.ok(!load().metaFor({ cluster: null, duration: 600 }).includes('NaN'));
-  });
-});
-
-describe('WLModal.isInProgress', () => {
-  it('trusts the sorter\'s inProgress flag when present, whatever the cluster is', () => {
-    // inProgress 'within' keeps the cluster name on a started video.
-    assert.equal(load().isInProgress(video({ cluster: 'Music', inProgress: true })), true);
-    assert.equal(load().isInProgress(video({ cluster: null, inProgress: false })), false);
-  });
-
-  it('falls back to the null-cluster convention for orders saved before the flag existed', () => {
-    assert.equal(load().isInProgress(video({ cluster: null })), true);
-    assert.equal(load().isInProgress(video({ cluster: 'Music' })), false);
-  });
-
-  it('metaFor shows the watched position for a started video inside its category', () => {
-    assert.equal(load().metaFor(video({ cluster: 'Music', inProgress: true, duration: 600, percentWatched: 50 })), '5:00 / 10:00');
-  });
-});
-
-describe('WLModal.SORT_CHOICES constant drift', () => {
-  it('matches lib/sort.js SORT_CHOICES exactly', () => {
-    // Content scripts cannot import lib/, so the modal carries its own copy of
-    // the select contents. The background whitelists values against the lib
-    // copy, so a value that only exists here would silently fall back to the
-    // default at sort time.
-    const modal = load();
-    assert.deepEqual(JSON.parse(JSON.stringify(modal.SORT_CHOICES)), JSON.parse(JSON.stringify(SORT_CHOICES)));
-    assert.deepEqual(Object.keys(modal.SORT_FIELD_LABELS), Object.keys(SORT_CHOICES));
-  });
-});
 
 /**
  * Minimal element/document fake, just enough for showModes(). open() builds the
@@ -169,19 +64,9 @@ describe('WLModal.showModes', () => {
     assert.deepEqual([...labels], ['Close']);
   });
 
-  it('offers Undo last sort when open() was told an undo exists', () => {
+  it('does not offer Undo last sort', () => {
     const { labels } = showModesWith({ canUndo: true });
-    assert.deepEqual([...labels], ['Undo last sort', 'Close']);
-  });
-
-  it('wires the undo button to onUndo', () => {
-    let called = false;
-    const { footer } = showModesWith({
-      canUndo: true,
-      handlers: { onUndo: () => { called = true; } },
-    });
-    footer.children.find(el => el.textContent === 'Undo last sort')._listeners.click();
-    assert.equal(called, true);
+    assert.deepEqual([...labels], ['Close']);
   });
 
   it('never offers Hide group headings: the chip beside Organize owns visibility', () => {
@@ -189,9 +74,9 @@ describe('WLModal.showModes', () => {
     assert.ok(!labels.includes('Hide group headings'));
   });
 
-  it('offers Clear headings before Undo when the playlist has stored headings', () => {
+  it('offers Clear headings when the playlist has stored headings', () => {
     const { labels } = showModesWith({ canUndo: true, hasHeadings: true });
-    assert.deepEqual([...labels], ['Clear headings', 'Undo last sort', 'Close']);
+    assert.deepEqual([...labels], ['Clear headings', 'Close']);
     assert.deepEqual([...showModesWith({ hasHeadings: true }).labels], ['Clear headings', 'Close']);
   });
 
@@ -202,34 +87,113 @@ describe('WLModal.showModes', () => {
     assert.equal(called, true);
   });
 
-  it('offers the AI sort and the three simple sorts as rows, in that order, with their captions', () => {
+  it('offers the AI and simple sorts as rows with their captions', () => {
     const { body } = showModesWith({});
     const rows = body.children[0].children;
     assert.equal(body.children[0].className, 'wl-mode-choice');
-    assert.deepEqual(rows.map(r => r.className), Array(4).fill('wl-mode-btn'));
-    assert.deepEqual(rows.map(r => r.innerHTML), [
-      'Analyze &amp; sort<small>Groups videos by topic using Claude. Needs an API key. Takes a few seconds.</small>',
-      'Sort by duration<small>Shortest first. Instant, no API key needed.</small>',
-      'Sort by title<small>A to Z. Instant, no API key needed.</small>',
-      'Sort by channel<small>Channel name A to Z, then title. Instant, no API key needed.</small>',
-    ]);
+    assert.deepEqual(rows.map(r => r.className), Array(9).fill('wl-mode-btn'));
+    assert.deepEqual(
+      rows.map(r => [r.children[0], r.children[1].tagName, r.children[1].textContent]),
+      [
+        ['Analyze and sort (AI)', 'small', 'Groups and orders videos using your Sort prompt, then applies the result.'],
+        ['Sort by learning order (AI)', 'small', 'Orders courses from first lesson to last and applies it. Up to 150 videos; uses your AI model.'],
+        ['Sort by duration', 'small', 'Shortest first. Applies at once, no API key needed.'],
+        ['Sort by title', 'small', 'A to Z. Applies at once, no API key needed.'],
+        ['Sort by channel', 'small', 'Channel name A to Z, then title. Applies at once, no API key needed.'],
+        ['Sort by upload age: newest first', 'small', 'Uses each video’s upload date and applies at once. No API key needed.'],
+        ['Sort by upload age: oldest first', 'small', 'Uses each video’s upload date and applies at once. No API key needed.'],
+        ['Remove duplicates', 'small', 'Keep the first occurrence of each video and remove later copies.'],
+        ['Copy to my private playlist', 'small', 'Copy this playlist into a private playlist you own, then organize your copy.'],
+      ],
+    );
     assert.equal(rows[0]._focusCalls, 1, 'the AI row takes focus');
   });
 
   it('each mode row hands its mode to onSort', () => {
     const modes = [];
     const { body } = showModesWith({ handlers: { onSort: (mode) => modes.push(mode) } });
-    for (const row of body.children[0].children) row._listeners.click();
-    assert.deepEqual(modes, ['ai', 'duration', 'title', 'channel']);
+    for (const row of body.children[0].children.slice(0, 7)) row._listeners.click();
+    assert.deepEqual(modes, ['ai', 'learning', 'duration', 'title', 'channel', 'upload-newest', 'upload-oldest']);
+  });
+
+  it('opens duplicate preview from its own row', () => {
+    let called = false;
+    const { body } = showModesWith({ handlers: { onFindDuplicates: () => { called = true; } } });
+    body.children[0].children[7]._listeners.click();
+    assert.equal(called, true);
+  });
+
+  it('opens the copy flow from its own row', () => {
+    let called = false;
+    const { body } = showModesWith({ handlers: { onCopyPlaylist: () => { called = true; } } });
+    body.children[0].children[8]._listeners.click();
+    assert.equal(called, true);
   });
 
   it('does not throw when showModes runs with no handlers registered', () => {
     // Every handler call site uses ?., and the buttons are reachable before
     // open() has wired anything in the tests above.
-    const { footer } = showModesWith({ canUndo: true });
+    const { body } = showModesWith({ canUndo: true });
     assert.doesNotThrow(() => {
-      footer.children.find(el => el.textContent === 'Undo last sort')._listeners.click();
+      body.children[0].children[0]._listeners.click();
     });
+  });
+});
+
+describe('WLModal.showDuplicates', () => {
+  it('shows the removal count and asks for an explicit second click', () => {
+    const { make, document } = fakeUi();
+    const modal = loadGlobal('content/modal.js', 'WLModal', { document });
+    const body = make('div');
+    const footer = make('div');
+    modal._body = () => body;
+    modal._footer = () => footer;
+    let removals = 0;
+    modal._handlers = { onRemoveDuplicates: () => { removals++; } };
+
+    modal.showDuplicates([
+      { id: 'a', title: 'First title' },
+      { id: 'a', title: 'First title' },
+    ]);
+
+    assert.match(body.children[0].textContent, /2 later copies/);
+    assert.deepEqual(footer.children.map(button => button.textContent), ['Remove 2 duplicates', 'Back']);
+    assert.equal(removals, 0);
+    footer.children[0]._listeners.click();
+    assert.equal(removals, 1);
+  });
+});
+
+describe('WLModal copy flow', () => {
+  it('passes the entered destination to the preview handler', () => {
+    const { make, document } = fakeUi();
+    const modal = loadGlobal('content/modal.js', 'WLModal', { document });
+    const body = make('div');
+    const footer = make('div');
+    modal._body = () => body;
+    modal._footer = () => footer;
+    let input;
+    modal._handlers = { onPreviewCopy: (value) => { input = value; } };
+    modal.showCopyTargetForm();
+    body.children[0].children[0].value = 'PL1234567890';
+    footer.children[0]._listeners.click();
+    assert.equal(input, 'PL1234567890');
+  });
+
+  it('requires a separate confirmation click after showing destination and count', () => {
+    const { make, document } = fakeUi();
+    const modal = loadGlobal('content/modal.js', 'WLModal', { document });
+    const body = make('div');
+    const footer = make('div');
+    modal._body = () => body;
+    modal._footer = () => footer;
+    let confirmed = 0;
+    modal._handlers = { onConfirmCopy: () => { confirmed++; } };
+    modal.showCopyPreview({ copy: [{ title: 'Lesson 1' }], targetTitle: 'My private list', unavailable: 0, alreadyPresent: 0 });
+    assert.match(body.children[0].textContent, /My private list/);
+    assert.equal(confirmed, 0);
+    footer.children[0]._listeners.click();
+    assert.equal(confirmed, 1);
   });
 });
 
@@ -238,319 +202,6 @@ const walk = (node, out = []) => {
   for (const child of node.children ?? []) { out.push(child); walk(child, out); }
   return out;
 };
-/** Just enough of querySelector for `[data-wl-sort="k"]` and `[data-wl-sort-choice="k"]`. */
-const selectorFor = (root) => (selector) => {
-  const [, attr, value] = /\[([\w-]+)="([\w-]+)"\]/.exec(selector);
-  return walk(root).find(el => el.getAttribute(attr) === value) ?? null;
-};
-
-/**
- * Renders a preview and hands back the sort-option controls by their role:
- * `rows` are the disclosure buttons (data-wl-sort), `lists` the radio groups
- * they unfold, `radios[key]` the inputs (data-wl-sort-choice), `sw` the switch.
- */
-function previewWith({ sortOrder = [], sortOptions = null, handlers = {}, activeSortKey = null, activeChoiceKey = null } = {}) {
-  const { make, document } = fakeUi();
-  const activeElement = activeSortKey || activeChoiceKey
-    ? { getAttribute: (k) => (k === 'data-wl-sort' ? activeSortKey : k === 'data-wl-sort-choice' ? activeChoiceKey : null) }
-    : undefined;
-  document.activeElement = activeElement;
-  const modal = loadGlobal('content/modal.js', 'WLModal', { document, WLHeadings: realHeadings() });
-  const body = make('div');
-  body.querySelector = selectorFor(body);
-  const footer = make('div');
-  modal._body = () => body;
-  modal._footer = () => footer;
-  modal._handlers = handlers;
-  modal.showPreview(sortOrder, sortOptions);
-  const panel = body.children.find(el => el.className === 'wl-sort-options') ?? null;
-  const all = panel ? walk(panel) : [];
-  const rows = all.filter(el => el.tagName === 'button');
-  const lists = all.filter(el => el.className === 'wl-option-list');
-  const radios = {};
-  for (const el of all.filter(el => el.type === 'radio')) {
-    (radios[el.getAttribute('data-wl-sort-choice')] ??= []).push(el);
-  }
-  const sw = all.find(el => el.type === 'checkbox') ?? null;
-  const rowFor = (key) => rows.find(r => r.getAttribute('data-wl-sort') === key);
-  const listFor = (key) => lists.find(l => l.getAttribute('aria-label') === modal.SORT_FIELD_LABELS[key]);
-  return { modal, body, footer, panel, rows, lists, radios, sw, rowFor, listFor, toggle: body.children[0] };
-}
-
-describe('WLModal.showPreview sort options', () => {
-  const options = { withinGroup: 'title', inProgress: 'within', groupOrder: 'alpha' };
-  const labelOf = (row) => row.children.find(c => c.className === 'wl-row-label').textContent;
-  const valueOf = (row) => row.children.find(c => c.className === 'wl-row-value')?.textContent ?? null;
-
-  it('renders no options row when none are given (duration mode)', () => {
-    const { panel, body } = previewWith({ sortOrder: [video({ id: 'a' })] });
-    assert.equal(panel, null);
-    assert.equal(body.children[0].className, 'wl-group-heading');
-  });
-
-  it('stacks the group meta under the label in the same markup as the injected headings', () => {
-    const { body } = previewWith({ sortOrder: [
-      video({ id: 'a', cluster: 'Music', duration: 600 }),
-      video({ id: 'b', cluster: 'Music', duration: 600 }),
-    ] });
-    const heading = body.children[0];
-    assert.deepEqual(heading.children.map(el => el.className), ['wl-group-label', 'wl-heading-meta']);
-    assert.deepEqual(heading.children[1].children.map(el => el.className), ['wl-heading-count', 'wl-heading-total']);
-    assert.equal(heading.children[1].children[0].textContent, '2 videos');
-    assert.equal(heading.children[1].children[1].textContent, '20m');
-  });
-
-  it('draws the in-progress heading as a plain coloured label with no icon', () => {
-    const { body } = previewWith({ sortOrder: [video({ id: 'a', cluster: null, inProgress: true, percentWatched: 50 })] });
-    const heading = body.children.find(el => el.className.startsWith('wl-group-heading'));
-    assert.equal(heading.className, 'wl-group-heading wl-in-progress');
-    assert.equal(heading.innerHTML, '');
-    assert.deepEqual(heading.children.map(el => el.className), ['wl-group-label', 'wl-heading-meta']);
-    assert.equal(heading.children[0].textContent, 'In progress');
-  });
-
-  it('renders a collapsed "Sort options" disclosure row above the list that unfolds the panel', () => {
-    const { body, panel, toggle } = previewWith({ sortOrder: [video({ id: 'a' })], sortOptions: options });
-    assert.equal(toggle.tagName, 'button');
-    assert.equal(toggle.className, 'wl-row wl-row-disclosure');
-    assert.equal(toggle.getAttribute('data-wl-sort'), 'toggle');
-    assert.equal(labelOf(toggle), 'Sort options');
-    assert.equal(toggle.getAttribute('aria-expanded'), 'false', 'collapsed by default');
-    assert.equal(body.children[1], panel, 'the panel comes before the first heading');
-    assert.equal(panel.hidden, true);
-    toggle._listeners.click();
-    assert.equal(panel.hidden, false);
-    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  });
-
-  it('renders one row per option: two disclosure rows with their current choice, then the switch', () => {
-    const { panel, rows, radios, sw, rowFor } = previewWith({ sortOptions: options });
-    assert.deepEqual(panel.children.map(el => el.className), [
-      'wl-row', 'wl-option-list', 'wl-row', 'wl-option-list', 'wl-row wl-switch-row',
-    ]);
-    assert.deepEqual(rows.map(r => r.getAttribute('data-wl-sort')), ['withinGroup', 'groupOrder']);
-    assert.deepEqual(rows.map(labelOf), ['Within a group', 'Group order']);
-    assert.deepEqual(rows.map(valueOf), ['Title A–Z', 'Alphabetical']);
-    assert.deepEqual(rows.map(r => r.getAttribute('aria-expanded')), ['false', 'false']);
-    for (const key of ['withinGroup', 'groupOrder']) {
-      assert.deepEqual(radios[key].map(r => r.value), SORT_CHOICES[key].map(c => c.value));
-      assert.deepEqual(radios[key].map(r => r.name), radios[key].map(() => `wl-${key}`), 'one radio group per option');
-      assert.deepEqual(radios[key].filter(r => r.checked).map(r => r.value), [options[key]]);
-      assert.ok(rowFor(key).children.some(c => c.className === 'wl-chevron'));
-    }
-    assert.equal(sw.type, 'checkbox');
-    assert.equal(sw.getAttribute('role'), 'switch');
-    assert.equal(sw.getAttribute('data-wl-sort'), 'inProgress');
-    assert.equal(sw.checked, false, "'within' renders off");
-    assert.equal(labelOf(panel.children[4]), 'Group in progress');
-  });
-
-  it('each choice row holds the radio, a check-icon slot and its label', () => {
-    const { listFor } = previewWith({ sortOptions: options });
-    const option = listFor('groupOrder').children[0];
-    assert.equal(option.tagName, 'label');
-    assert.equal(option.className, 'wl-row wl-option');
-    assert.deepEqual(option.children.map(c => c.className), ['', 'wl-option-check', 'wl-row-label']);
-    assert.match(option.children[1].innerHTML, /^<svg/);
-    assert.equal(option.children[2].textContent, 'My category order');
-  });
-
-  it('renders the switch on for inProgress top', () => {
-    const { sw } = previewWith({ sortOptions: { ...options, inProgress: 'top' } });
-    assert.equal(sw.checked, true);
-  });
-
-  it('flipping the switch emits top when on and within when off', () => {
-    const emitted = [];
-    const { sw } = previewWith({
-      sortOptions: options,
-      handlers: { onSortOptionsChange: (next) => emitted.push(next) },
-    });
-    sw.checked = true;
-    sw._listeners.change();
-    sw.checked = false;
-    sw._listeners.change();
-    assert.deepEqual(emitted.map(o => ({ ...o })), [
-      { withinGroup: 'title', inProgress: 'top', groupOrder: 'alpha' },
-      { withinGroup: 'title', inProgress: 'within', groupOrder: 'alpha' },
-    ]);
-  });
-
-  it('clicking an option row unfolds only its list and remembers it in _openSortKey', () => {
-    const { modal, rowFor, listFor } = previewWith({ sortOptions: options });
-    assert.equal(listFor('withinGroup').hidden, true);
-    rowFor('withinGroup')._listeners.click();
-    assert.equal(modal._openSortKey, 'withinGroup');
-    assert.equal(listFor('withinGroup').hidden, false);
-    assert.equal(rowFor('withinGroup').getAttribute('aria-expanded'), 'true');
-    rowFor('groupOrder')._listeners.click();
-    assert.equal(modal._openSortKey, 'groupOrder');
-    assert.equal(listFor('withinGroup').hidden, true, 'one list at a time, like a menu');
-    assert.equal(rowFor('withinGroup').getAttribute('aria-expanded'), 'false');
-    assert.equal(listFor('groupOrder').hidden, false);
-    rowFor('groupOrder')._listeners.click();
-    assert.equal(modal._openSortKey, null);
-    assert.equal(listFor('groupOrder').hidden, true);
-  });
-
-  it('a re-render keeps the list the user opened unfolded', () => {
-    const { make, document } = fakeUi();
-    const modal = loadGlobal('content/modal.js', 'WLModal', { document, WLHeadings: realHeadings() });
-    const body = make('div');
-    body.querySelector = selectorFor(body);
-    modal._body = () => body;
-    modal._footer = () => make('div');
-    modal._handlers = {};
-    modal._sortOptionsOpen = true;
-    modal._openSortKey = 'groupOrder';
-    modal.showPreview([], options);
-    const panel = body.children[1];
-    assert.equal(panel.hidden, false);
-    assert.equal(panel.children[2].getAttribute('aria-expanded'), 'true');
-    assert.equal(panel.children[3].hidden, false);
-    assert.equal(panel.children[1].hidden, true);
-  });
-
-  it('choosing a radio emits the full option set with only that key replaced, and folds its list', () => {
-    const emitted = [];
-    const { modal, radios, rowFor, listFor } = previewWith({
-      sortOptions: options,
-      handlers: { onSortOptionsChange: (next) => emitted.push(next) },
-    });
-    rowFor('groupOrder')._listeners.click();
-    const size = radios.groupOrder.find(r => r.value === 'size');
-    for (const r of radios.groupOrder) r.checked = r === size;
-    size._listeners.change();
-    assert.deepEqual(emitted.map(o => ({ ...o })), [{ withinGroup: 'title', inProgress: 'within', groupOrder: 'size' }]);
-    assert.equal(modal._openSortKey, null);
-    assert.equal(listFor('groupOrder').hidden, true);
-    assert.equal(rowFor('groupOrder').getAttribute('aria-expanded'), 'false');
-    // Focus moves to the row before the list hides, or the browser drops it to <body>.
-    assert.equal(rowFor('groupOrder')._focusCalls, 1);
-    assert.equal(rowFor('groupOrder').getAttribute('aria-controls'), listFor('groupOrder').id);
-  });
-
-  it('a second change carries the first one, not a render-time snapshot', () => {
-    // Regression: two quick changes before the first re-sort returned reverted
-    // each other because the handler closed over the options at render time.
-    const emitted = [];
-    const { radios } = previewWith({
-      sortOptions: options,
-      handlers: { onSortOptionsChange: (next) => emitted.push(next) },
-    });
-    const pick = (key, value) => {
-      for (const r of radios[key]) r.checked = r.value === value;
-      radios[key].find(r => r.value === value)._listeners.change();
-    };
-    pick('withinGroup', 'duration-desc');
-    pick('groupOrder', 'alpha');
-    assert.deepEqual({ ...emitted[1] }, { withinGroup: 'duration-desc', inProgress: 'within', groupOrder: 'alpha' });
-  });
-
-  it('does not throw on change when no handler is registered', () => {
-    const { radios, sw } = previewWith({ sortOptions: options });
-    assert.doesNotThrow(() => radios.withinGroup[0]._listeners.change());
-    assert.doesNotThrow(() => sw._listeners.change());
-  });
-
-  it('focuses Apply normally, but the control that triggered a re-render keeps focus', () => {
-    const focusedWith = (activeSortKey, activeChoiceKey = null) => {
-      const focused = [];
-      const { make, document } = fakeUi();
-      document.createElement = (tag) => { const el = make(tag); el.focus = () => focused.push(el); return el; };
-      if (activeSortKey || activeChoiceKey) {
-        document.activeElement = { getAttribute: (k) => (k === 'data-wl-sort' ? activeSortKey : k === 'data-wl-sort-choice' ? activeChoiceKey : null) };
-      }
-      const modal = loadGlobal('content/modal.js', 'WLModal', { document, WLHeadings: realHeadings() });
-      const body = make('div');
-      body.querySelector = selectorFor(body);
-      const footer = make('div');
-      modal._body = () => body;
-      modal._footer = () => footer;
-      modal.showPreview([], options);
-      return { focused, apply: footer.children[0], byKey: (key) => body.querySelector(`[data-wl-sort="${key}"]`) };
-    };
-
-    const plain = focusedWith(null);
-    assert.deepEqual(plain.focused, [plain.apply]);
-
-    const row = focusedWith('groupOrder');
-    assert.equal(row.byKey('groupOrder').tagName, 'button');
-    assert.deepEqual(row.focused, [row.byKey('groupOrder')]);
-
-    const sw = focusedWith('inProgress');
-    assert.equal(sw.byKey('inProgress').type, 'checkbox');
-    assert.deepEqual(sw.focused, [sw.byKey('inProgress')]);
-
-    const toggle = focusedWith('toggle');
-    assert.deepEqual(toggle.focused, [toggle.byKey('toggle')]);
-
-    // A radio's list has folded by the time the re-render lands, so focus goes
-    // to the row that reopens it rather than to a hidden input.
-    const choice = focusedWith(null, 'withinGroup');
-    assert.deepEqual(choice.focused, [choice.byKey('withinGroup')]);
-  });
-});
-
-describe('WLModal._renderItem unwatched toggle', () => {
-  const itemWith = (v) => {
-    const { document } = fakeUi();
-    const modal = loadGlobal('content/modal.js', 'WLModal', { document });
-    modal._handlers = {};
-    return modal._renderItem(v);
-  };
-
-  it('reports pressed only when the sorter treated a started video as unwatched', () => {
-    const pressed = (v) => itemWith(v).children[1].getAttribute('aria-pressed');
-    assert.equal(pressed(video({ percentWatched: 50, cluster: null, inProgress: true })), 'false');
-    assert.equal(pressed(video({ percentWatched: 50, cluster: 'Music', inProgress: true })), 'false', 'within: started, not overridden');
-    assert.equal(pressed(video({ percentWatched: 50, cluster: 'Music', inProgress: false })), 'true', 'overridden');
-  });
-
-  it('draws the control as an icon button whose name flips with its pressed state', () => {
-    const started = itemWith(video({ percentWatched: 50, cluster: 'Music', inProgress: true })).children[1];
-    assert.equal(started.className, 'wl-unwatch-btn');
-    assert.match(started.innerHTML, /^<svg/);
-    assert.equal(started.getAttribute('aria-label'), 'Mark as unwatched');
-    assert.equal(started.title, 'Mark as unwatched');
-
-    const undone = itemWith(video({ percentWatched: 50, cluster: 'Music', inProgress: false })).children[1];
-    assert.equal(undone.getAttribute('aria-label'), 'Mark as unwatched', 'name is fixed; aria-pressed carries the state');
-    assert.equal(undone.title, 'Marked as unwatched (click to undo)');
-  });
-
-  it('explains the eye control once, only when a started video is in an AI preview', () => {
-    const withStarted = previewWith({ sortOrder: [video({ id: 'a', percentWatched: 50, cluster: 'Music', inProgress: true })] });
-    assert.ok(withStarted.body.children.some(el => el.className === 'wl-hint'));
-    const noneStarted = previewWith({ sortOrder: [video({ id: 'a', cluster: 'Music' })] });
-    assert.ok(!noneStarted.body.children.some(el => el.className === 'wl-hint'));
-  });
-
-  it('pairs the button with the position-over-total time and omits both for unwatched videos', () => {
-    const started = itemWith(video({ percentWatched: 50, cluster: 'Music', inProgress: true }));
-    assert.equal(started.children[2].textContent, '5:00 / 10:00', 'timestamp follows the button');
-    const fresh = itemWith(video({ percentWatched: 0 }));
-    assert.equal(fresh.children.length, 2, 'no button on an unwatched video');
-    assert.equal(fresh.children[1].textContent, '10:00');
-  });
-
-  it('omits the control from a simple-sort order, where no cached analysis backs a resort', () => {
-    // Simple sorts (lib/sort.js buildSimpleSortOrder) copy the input videos,
-    // which carry no `cluster` key; an AI order always has one, even if null.
-    const simple = { id: 'v', title: 'T', duration: 600, percentWatched: 50, unavailable: false };
-    assert.equal(itemWith(simple).children.length, 2);
-    assert.equal(itemWith({ ...simple, cluster: null, inProgress: true }).children.length, 3);
-  });
-
-  it('routes a click to onToggleUnwatched with the video id', () => {
-    const { document } = fakeUi();
-    const modal = loadGlobal('content/modal.js', 'WLModal', { document });
-    const calls = [];
-    modal._handlers = { onToggleUnwatched: (id) => calls.push(id) };
-    modal._renderItem(video({ id: 'v9', percentWatched: 50, inProgress: true })).children[1]._listeners.click();
-    assert.deepEqual(calls, ['v9']);
-  });
-});
 
 /**
  * Minimal document stub covering only what mountTrigger/removeTrigger/close
@@ -690,6 +341,50 @@ describe('WLModal.mountTrigger placement', () => {
     modal.mountTrigger({ onOpen: () => {} });
     assert.equal(document._elements.length, 1);
     assert.doesNotMatch(document._elements[0].className, /wl-trigger-inline/);
+  });
+
+  it('skips hosts inside hidden cached SPA pages and picks the visible one', () => {
+    const document = fakeDocument();
+    const selector = 'chip-bar-view-model .ytChipBarViewModelChipBarScrollContainer';
+    const hiddenHost = { ...fakeHost(selector), closest: () => ({}), getClientRects: () => [] };
+    const visibleHost = { ...fakeHost(selector), closest: () => null, getClientRects: () => [{}] };
+    document.querySelectorAll = (sel) => (sel === selector ? [hiddenHost, visibleHost] : []);
+    const modal = loadGlobal('content/modal.js', 'WLModal', {
+      document, SELECTORS: { TRIGGER_HOSTS: [selector] },
+    });
+
+    modal.mountTrigger({ onOpen: () => {} });
+
+    assert.equal(hiddenHost.children.length, 1, 'hidden cached chip bar must stay untouched');
+    assert.equal(visibleHost.children.length, 2, 'visible chip bar receives Organize');
+    assert.equal(visibleHost.children[1].id, 'wl-trigger');
+  });
+
+  it('recovers an inline trigger trapped inside a hidden container', () => {
+    const document = fakeDocument();
+    const selector = 'chip-bar-view-model .ytChipBarViewModelChipBarScrollContainer';
+    const hiddenHost = { ...fakeHost(selector), closest: () => ({}), getClientRects: () => [] };
+    const visibleHost = { ...fakeHost(selector), closest: () => null, getClientRects: () => [{}] };
+    let trappedVisible = false;
+    const trapped = {
+      id: 'wl-trigger',
+      className: 'wl-trigger wl-trigger-inline',
+      classList: {
+        add(name) { if (!this.contains(name)) trapped.className += ` ${name}`; },
+        contains(name) { return trapped.className.split(/\s+/).includes(name); },
+      },
+      getClientRects: () => (trappedVisible ? [{}] : []),
+    };
+    const origQuery = document.querySelector.bind(document);
+    document.querySelector = (sel) => (sel === '#wl-trigger' ? trapped : origQuery(sel));
+    document.querySelectorAll = (sel) => (sel === selector ? [hiddenHost, visibleHost] : []);
+    const modal = loadGlobal('content/modal.js', 'WLModal', {
+      document, SELECTORS: { TRIGGER_HOSTS: [selector] },
+    });
+
+    modal.mountTrigger({ onOpen: () => {} });
+
+    assert.equal(visibleHost.children[1], trapped);
   });
 });
 
@@ -882,7 +577,7 @@ describe('WLModal.syncHeadingsToggle', () => {
     document.createElement = (tag) => { const el = create(tag); el.setAttribute = (k, v) => { el[`_${k}`] = v; }; el.getAttribute = (k) => el[`_${k}`] ?? null; document._elements.push(el); return el; };
   }
 
-  it('does nothing without a state, and removes a stale button', () => {
+  it('does nothing without a state, and removes its own button', () => {
     const { modal, document, toggle } = mounted(true);
     track(document);
     modal.syncHeadingsToggle(null);
@@ -891,6 +586,18 @@ describe('WLModal.syncHeadingsToggle', () => {
     assert.ok(toggle());
     modal.syncHeadingsToggle(null);
     assert.equal(toggle(), null, 'removed once the playlist has no headings');
+  });
+
+  it('leaves a chip made by another copy of the extension alone', () => {
+    const { modal, document, parent, toggle } = mounted(true);
+    track(document);
+    const foreign = document.createElement('button');
+    foreign.id = 'wl-headings-toggle';
+    parent.appendChild(foreign);
+    for (const state of [null, 'shown', 'hidden']) modal.syncHeadingsToggle(state);
+    assert.equal(toggle(), foreign);
+    assert.equal(foreign.textContent, undefined);
+    assert.equal(document._elements.filter(el => el.id === 'wl-headings-toggle').length, 1);
   });
 
   it('appends the chip at the end of the row, after Organize, in the trigger\'s shape', () => {
@@ -903,7 +610,7 @@ describe('WLModal.syncHeadingsToggle', () => {
     assert.equal(parent.children[2], trigger);
     assert.deepEqual(parent.children.map(el => el.id), ['yt-sort-chip', 'yt-all-chip', 'wl-trigger', 'wl-headings-toggle']);
     assert.match(button.className, /wl-trigger-inline/);
-    assert.match(button.innerHTML, /Hide headings/);
+    assert.match(button.textContent, /Hide headings/);
     assert.equal(button.getAttribute('aria-pressed'), 'true');
   });
 
@@ -916,7 +623,7 @@ describe('WLModal.syncHeadingsToggle', () => {
     const buttons = document._elements.filter(el => el.id === 'wl-headings-toggle');
     assert.equal(buttons.length, 1);
     assert.equal(parent.children.length, 2);
-    assert.match(toggle().innerHTML, /Show headings/);
+    assert.match(toggle().textContent, /Show headings/);
     assert.equal(toggle().getAttribute('aria-pressed'), 'false');
   });
 
@@ -970,5 +677,32 @@ describe('WLModal.removeTrigger with the headings chip', () => {
     document.body.appendChild(chip);
     modal.removeTrigger();
     assert.equal(document._elements.length, 0);
+  });
+});
+
+describe('WLModal.open without innerHTML', () => {
+  it('renders the dialog shell using DOM APIs and wires modes without innerHTML', () => {
+    const { document } = fakeUi();
+    const rootChildren = [];
+    document.body = { appendChild(el) { rootChildren.push(el); } };
+    document.querySelector = () => null;
+    document.addEventListener = () => {};
+    document.removeEventListener = () => {};
+    const origCreate = document.createElement.bind(document);
+    document.createElement = (tag) => {
+      const el = origCreate(tag);
+      el.querySelector = (sel) => walk(el).find(node => node.id === sel.slice(1)) ?? null;
+      return el;
+    };
+    const modal = loadGlobal('content/modal.js', 'WLModal', { document });
+
+    modal.open({});
+
+    assert.equal(rootChildren.length, 1);
+    assert.equal(rootChildren[0].className, 'wl-modal-backdrop');
+    assert.equal(rootChildren[0].innerHTML, '');
+    assert.ok(modal._body() !== null);
+    assert.ok(modal._footer() !== null);
+    assert.equal(modal._body().children[0].className, 'wl-mode-choice');
   });
 });

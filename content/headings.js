@@ -2,7 +2,6 @@
 // Depends on: content/selectors.js, content/storage.js
 
 const WLHeadings = {
-  IN_PROGRESS_LABEL: 'In progress',
   ATTRIBUTE: 'data-wl-heading',
   ANCHOR_CLASS: 'wl-group-anchor',
 
@@ -12,17 +11,15 @@ const WLHeadings = {
 
   /**
    * Seconds left to watch across `videos`: the whole duration of an unwatched
-   * video, the unwatched part of a started one. A started video is one the
-   * sorter flagged, or one with a null cluster (a sortState persisted before
-   * the flag existed). Videos with no numeric duration contribute nothing.
+   * video, the unwatched part of one the sorter flagged as started. Videos
+   * with no numeric duration contribute nothing.
    */
   remainingSeconds(videos) {
     let total = 0;
     for (const video of videos) {
       const duration = Number(video.duration);
       if (!Number.isFinite(duration)) continue;
-      const started = video.inProgress === true || video.cluster === null;
-      const pct = started ? Number(video.percentWatched) || 0 : 0;
+      const pct = video.inProgress === true ? Number(video.percentWatched) || 0 : 0;
       total += duration * (100 - pct) / 100;
     }
     return total;
@@ -40,9 +37,8 @@ const WLHeadings = {
   /**
    * One entry per group, naming the video that starts it, how many it holds
    * and how many seconds are left to watch in it.
-   * A video with no `cluster` property at all (duration mode — see
-   * lib/sort.js's buildDurationSortOrder) gets no heading, mirroring
-   * WLModal.toGroups's handling of the same case.
+   * A video with no `cluster` property (the simple and learning-order sorts)
+   * gets no heading.
    */
   boundariesFrom(sortOrder) {
     const boundaries = [];
@@ -50,9 +46,8 @@ const WLHeadings = {
 
     for (const video of sortOrder) {
       if (!('cluster' in video)) continue;
-      const name = video.cluster === null ? this.IN_PROGRESS_LABEL : video.cluster;
-      if (!current || current.name !== name) {
-        current = { videoId: video.id, name, count: 0, remaining: 0 };
+      if (!current || current.name !== video.cluster) {
+        current = { videoId: video.id, name: video.cluster, count: 0, remaining: 0 };
         boundaries.push(current);
       }
       current.count++;
@@ -66,8 +61,19 @@ const WLHeadings = {
     return videos.map(v => v.id).sort().join(',');
   },
 
+  _isVisible(el) {
+    if (!el) return false;
+    if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+    if (typeof el.getClientRects === 'function') return el.getClientRects().length > 0;
+    return true;
+  },
+
   _itemFor(videoId) {
+    // Every href contains '', so a blank id would claim the first item and
+    // fight that item's own heading for the top slot.
+    if (!videoId) return null;
     for (const item of document.querySelectorAll(SELECTORS.PLAYLIST_ITEMS)) {
+      if (!this._isVisible(item)) continue;
       const link = item.querySelector(SELECTORS.VIDEO_LINK);
       if (link && (link.getAttribute('href') || '').includes(videoId)) return item;
     }
@@ -77,8 +83,7 @@ const WLHeadings = {
   // `remaining` is undefined on a group map stored before it was recorded.
   _build(name, count, remaining) {
     const heading = document.createElement('h2');
-    const inProgress = name === this.IN_PROGRESS_LABEL;
-    heading.className = inProgress ? 'wl-playlist-heading wl-in-progress' : 'wl-playlist-heading';
+    heading.className = 'wl-playlist-heading';
     heading.setAttribute(this.ATTRIBUTE, name);
 
     const label = document.createElement('span');
@@ -104,9 +109,14 @@ const WLHeadings = {
     return heading;
   },
 
-  /** The already-injected heading for a group, wherever it currently sits, or null. */
-  _headingFor(name) {
+  /**
+   * The already-injected heading for a group, wherever it currently sits in the
+   * active playlist, or null. `taken` holds the headings already placed in this
+   * pass: two groups with one name must not share, and so fight over, one node.
+   */
+  _headingFor(name, taken) {
     for (const heading of document.querySelectorAll(`[${this.ATTRIBUTE}]`)) {
+      if (!this._isVisible(heading) || taken.has(heading)) continue;
       if (heading.getAttribute(this.ATTRIBUTE) === name) return heading;
     }
     return null;
@@ -135,15 +145,17 @@ const WLHeadings = {
    */
   inject(boundaries) {
     let placed = 0;
+    const taken = new Set();
 
     for (const { videoId, name, count, remaining } of boundaries) {
       const item = this._itemFor(videoId);
       if (!item) continue;
 
-      const existing = this._headingFor(name);
+      const existing = this._headingFor(name, taken);
       const heading = existing || this._build(name, count || 0, remaining);
       if (item.firstChild !== heading) item.insertBefore(heading, item.firstChild);
       item.classList.add(this.ANCHOR_CLASS);
+      taken.add(heading);
       placed++;
     }
     return placed;

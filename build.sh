@@ -7,12 +7,13 @@ cd "$SCRIPT_DIR"
 VERSION=$(node -p "require('./package.json').version")
 echo "Building version $VERSION"
 
-# Clean
-rm -rf dist
+# Clean browser staging directories while retaining earlier release packages.
+rm -rf dist/chrome dist/firefox
 mkdir -p dist/chrome dist/firefox
 
 # Shared files
 SHARED=(
+  LICENSE
   content/announce.js
   content/selectors.js
   content/viewsort.js
@@ -33,6 +34,7 @@ SHARED=(
   icons/icon16.png
   icons/icon48.png
   icons/icon128.png
+  icons/store128.png
   icons/active/icon16.png
   icons/active/icon48.png
   icons/active/icon128.png
@@ -41,7 +43,6 @@ SHARED=(
 # The popup is a module script that imports from lib/, so lib/ ships in both
 # layouts even though Firefox's background gets a concatenated bundle instead.
 LIB=(
-  lib/taxonomy.js
   lib/providers.js
   lib/sort.js
   lib/settings.js

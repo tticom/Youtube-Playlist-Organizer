@@ -41,7 +41,7 @@ describe('PROVIDERS table', () => {
   });
 
   it('exports non-empty model guidance', () => {
-    assert.match(MODEL_GUIDANCE, /smallest current model/);
+    assert.match(MODEL_GUIDANCE, /Sort prompt/);
   });
 });
 
@@ -68,6 +68,13 @@ describe('pickRecommended', () => {
     assert.equal(pickRecommended(['gpt-5', 'gpt-5-mini', 'gpt-5-nano'], anthropic), 'gpt-5-mini');
     assert.equal(pickRecommended(['big-model', 'gemma-3b'], anthropic), 'gemma-3b');
     assert.equal(pickRecommended(['Big', 'Some-Flash-Lite'], anthropic), 'Some-Flash-Lite');
+  });
+
+  it('skips non-chat small-tier models such as embeddings or TTS in fallback', () => {
+    assert.equal(
+      pickRecommended(['gemini-embedding-001-mini', 'gemini-2.0-flash-lite'], getProvider('gemini')),
+      'gemini-2.0-flash-lite',
+    );
   });
 
   it('falls back to the first model when nothing looks small', () => {

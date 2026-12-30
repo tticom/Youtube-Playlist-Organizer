@@ -40,6 +40,58 @@ describe('WLPlaylist.browseIdFor', () => {
   });
 });
 
+describe('WLPlaylist copying', () => {
+  it('accepts a YouTube playlist URL or ID and rejects other hosts', () => {
+    const playlist = load();
+    assert.equal(playlist.playlistIdFromInput('https://www.youtube.com/playlist?list=PL1234567890'), 'PL1234567890');
+    assert.equal(playlist.playlistIdFromInput('PL1234567890'), 'PL1234567890');
+    assert.throws(() => playlist.playlistIdFromInput('https://other.example/playlist?list=PL1234567890'), /YouTube playlist URL/);
+  });
+
+  it('requires a private destination signal before copying', async () => {
+    const privateList = load({ call: async () => ({ header: { playlistHeaderRenderer: { privacy: 'PRIVATE', title: { simpleText: 'My lessons' } } } }) });
+    assert.equal((await privateList.privateTarget('PL1234567890')).title, 'My lessons');
+    const publicList = load({ call: async () => ({ header: { playlistHeaderRenderer: { privacy: 'PUBLIC' } } }) });
+    await assert.rejects(publicList.privateTarget('PL1234567890'), /private playlist/);
+  });
+
+  it('skips unavailable and already present videos', () => {
+    const source = [
+      { id: 'a' }, { id: 'b' }, { id: 'a' }, { id: '', unavailable: true },
+    ];
+    const result = load().copyCandidates(source, [{ id: 'b' }]);
+    assert.deepEqual([...result.copy.map(video => video.id)], ['a']);
+    assert.equal(result.unavailable, 1);
+    assert.equal(result.alreadyPresent, 2);
+  });
+
+  it('adds in bounded batches in source order', async () => {
+    const calls = [];
+    const playlist = load({ call: async (endpoint, body) => {
+      calls.push({ endpoint, body });
+      return { status: 'STATUS_SUCCEEDED' };
+    } });
+    const videos = ['a', 'b', 'c'].map(id => ({ id }));
+    assert.equal(await playlist.addEntries('PLtarget123', videos, { batchSize: 2 }), 3);
+    assert.deepEqual(calls.map(call => call.body.actions.map(action => action.addedVideoId)), [['a', 'b'], ['c']]);
+  });
+
+  it('stops if YouTube does not confirm an add batch', async () => {
+    let calls = 0;
+    const playlist = load({ call: async () => { calls++; return { status: 'STATUS_FAILED' }; } });
+    await assert.rejects(playlist.addEntries('PLtarget123', [{ id: 'a' }, { id: 'b' }]), /did not confirm/);
+    assert.equal(calls, 1);
+  });
+
+  it('waits for copied videos to appear in the destination', async () => {
+    const playlist = load();
+    let reads = 0;
+    playlist.read = async () => ++reads === 1 ? [] : [{ id: 'a' }];
+    assert.deepEqual([...await playlist.verifyAdded('PLtarget123', [{ id: 'a' }], { timeoutMs: 100, intervalMs: 1 })], []);
+    assert.equal(reads, 2);
+  });
+});
+
 describe('WLPlaylist.normalize', () => {
   it('extracts every field', () => {
     const video = load().normalize(renderer());
@@ -99,6 +151,12 @@ describe('WLPlaylist.normalize', () => {
     assert.equal(load().normalize(renderer({ setVideoId: undefined })), null);
   });
 
+  it('extracts simpleText titles when runs is absent', () => {
+    const video = load().normalize(renderer({ title: { simpleText: 'Plain Title' } }));
+    assert.equal(video.unavailable, false);
+    assert.equal(video.title, 'Plain Title');
+  });
+
   it('defaults a missing channel to Unknown', () => {
     const video = load().normalize(renderer({ shortBylineText: undefined }));
     assert.equal(video.channel, 'Unknown');
@@ -140,22 +198,22 @@ describe('WLPlaylist.read', () => {
 
 describe('WLPlaylist.buildMoveActions', () => {
   it('anchors the first item with MOVE_VIDEO_BEFORE', () => {
-    const [first] = load().buildMoveActions(['A', 'B', 'C']);
+    const [first] = load().buildMoveActions(['A', 'B', 'C'], ['B', 'A', 'C']);
     assert.equal(first.action, 'ACTION_MOVE_VIDEO_BEFORE');
     assert.equal(first.setVideoId, 'A');
     assert.equal(first.movedSetVideoIdSuccessor, 'B');
   });
 
   it('chains every later item after its predecessor', () => {
-    const actions = load().buildMoveActions(['A', 'B', 'C']);
-    assert.equal(actions[1].action, 'ACTION_MOVE_VIDEO_AFTER');
-    assert.equal(actions[1].setVideoId, 'B');
-    assert.equal(actions[1].movedSetVideoIdPredecessor, 'A');
-    assert.equal(actions[2].movedSetVideoIdPredecessor, 'B');
+    const actions = load().buildMoveActions(['A', 'B', 'C'], ['A', 'C', 'B']);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].action, 'ACTION_MOVE_VIDEO_AFTER');
+    assert.equal(actions[0].setVideoId, 'B');
+    assert.equal(actions[0].movedSetVideoIdPredecessor, 'A');
   });
 
-  it('produces one action per item', () => {
-    assert.equal(load().buildMoveActions(['A', 'B', 'C', 'D']).length, 4);
+  it('does not move entries already in place', () => {
+    assert.deepEqual([...load().buildMoveActions(['A', 'B', 'C'], ['A', 'B', 'C'])], []);
   });
 
   it('returns no actions for lists too short to reorder', () => {
@@ -164,10 +222,48 @@ describe('WLPlaylist.buildMoveActions', () => {
   });
 
   it('never omits the anchor, which YouTube treats as a silent no-op', () => {
-    for (const action of load().buildMoveActions(['A', 'B', 'C'])) {
+    for (const action of load().buildMoveActions(['A', 'B', 'C'], ['C', 'B', 'A'])) {
       const anchored = action.movedSetVideoIdPredecessor || action.movedSetVideoIdSuccessor;
       assert.ok(anchored, `action for ${action.setVideoId} has no anchor`);
     }
+  });
+});
+
+describe('WLPlaylist duplicate removal', () => {
+  it('keeps the first occurrence of each video ID and ignores unidentified entries', () => {
+    const videos = [
+      { id: 'v1', setVideoId: 'A', title: 'One' },
+      { id: 'v2', setVideoId: 'B', title: 'Two' },
+      { id: 'v1', setVideoId: 'C', title: 'One' },
+      { id: 'v1', setVideoId: 'D', title: 'One' },
+      { id: '', setVideoId: 'E', title: '[Unavailable]' },
+      { id: '', setVideoId: 'F', title: '[Unavailable]' },
+    ];
+    const duplicates = load().duplicateEntries(videos);
+    assert.deepEqual([...duplicates.map(v => v.setVideoId)], ['C', 'D']);
+    assert.deepEqual([...duplicates.map(v => v.keptSetVideoId)], ['A', 'A']);
+  });
+
+  it('sends only the later occurrence IDs as remove actions', async () => {
+    const calls = [];
+    const playlist = load({ call: async (endpoint, body) => {
+      calls.push({ endpoint, body });
+      return { status: 'STATUS_SUCCEEDED' };
+    } });
+    await playlist.removeEntries('WL', ['C', 'D']);
+    assert.equal(calls.length, 1);
+    assert.deepEqual([...calls[0].body.actions.map(a => ({ ...a }))], [
+      { action: 'ACTION_REMOVE_VIDEO', setVideoId: 'C' },
+      { action: 'ACTION_REMOVE_VIDEO', setVideoId: 'D' },
+    ]);
+  });
+
+  it('does not send an empty removal and rejects a failed edit status', async () => {
+    let calls = 0;
+    const playlist = load({ call: async () => { calls++; return { status: 'STATUS_FAILED' }; } });
+    await playlist.removeEntries('WL', []);
+    assert.equal(calls, 0);
+    await assert.rejects(() => playlist.removeEntries('WL', ['C']), /Playlist removal failed/);
   });
 });
 
@@ -206,10 +302,10 @@ describe('WLPlaylist.applyOrder', () => {
             ],
           }
     );
-    await playlist.applyOrder('PLx', ['A', 'B']);
+    await playlist.applyOrder('PLx', ['A', 'B'], { currentOrder: ['B', 'A'] });
     const edits = calls.filter(c => c.endpoint === 'browse/edit_playlist');
     assert.equal(edits.length, 1);
-    assert.equal(edits[0].body.actions.length, 2);
+    assert.equal(edits[0].body.actions.length, 1);
     assert.equal(edits[0].body.playlistId, 'PLx');
   });
 
@@ -224,7 +320,7 @@ describe('WLPlaylist.applyOrder', () => {
             ],
           }
     );
-    const result = await playlist.applyOrder('PLx', ['B', 'A']);
+    const result = await playlist.applyOrder('PLx', ['B', 'A'], { currentOrder: ['A', 'B'] });
     assert.equal(result.applied, true);
   });
 
@@ -239,7 +335,7 @@ describe('WLPlaylist.applyOrder', () => {
             ],
           }
     );
-    const result = await playlist.applyOrder('PLx', ['B', 'A'], { timeoutMs: 50, intervalMs: 10 });
+    const result = await playlist.applyOrder('PLx', ['B', 'A'], { currentOrder: ['A', 'B'], timeoutMs: 50, intervalMs: 10 });
     assert.equal(result.applied, false);
   });
 
@@ -268,8 +364,22 @@ describe('WLPlaylist.applyOrder', () => {
         ],
       };
     });
-    const result = await playlist.applyOrder('PLx', ['B', 'A'], { timeoutMs: 500, intervalMs: 10 });
+    const result = await playlist.applyOrder('PLx', ['B', 'A'], { currentOrder: ['A', 'B'], timeoutMs: 500, intervalMs: 10 });
     assert.equal(result.applied, true);
     assert.ok(result.waitedMs > 0, 'should have polled and waited for convergence');
+  });
+
+  it('throws immediately when browse/edit_playlist reports a non-succeeded status', async () => {
+    let browseReads = 0;
+    const { playlist } = withCalls((endpoint) => {
+      if (endpoint === 'browse/edit_playlist') return { status: 'STATUS_FAILED' };
+      browseReads++;
+      return { contents: [] };
+    });
+    await assert.rejects(
+      () => playlist.applyOrder('PLx', ['B', 'A'], { currentOrder: ['A', 'B'], timeoutMs: 500, intervalMs: 10 }),
+      /Playlist edit failed \(STATUS_FAILED\)/,
+    );
+    assert.equal(browseReads, 0);
   });
 });
