@@ -14,7 +14,7 @@ const WLModal = {
   // The rows of the mode-choice view, in display order.
   MODES: [
     { mode: 'ai', label: 'Analyze and sort (AI)', detail: 'Groups and orders videos using your Sort prompt, then applies the result.' },
-    { mode: 'learning', label: 'Sort by learning order (AI)', detail: 'Orders courses from first lesson to last and applies it. Up to 150 videos; uses your AI model.' },
+    { mode: 'learning', label: 'Sort by learning order (AI)', detail: 'Combines courses on a subject, taking first lessons first. Up to 150 videos; uses your AI model.' },
     { mode: 'duration', label: 'Sort by duration', detail: 'Shortest first. Applies at once, no API key needed.' },
     { mode: 'title', label: 'Sort by title', detail: 'A to Z. Applies at once, no API key needed.' },
     { mode: 'channel', label: 'Sort by channel', detail: 'Channel name A to Z, then title. Applies at once, no API key needed.' },
@@ -483,12 +483,12 @@ const WLModal = {
     hint.textContent = 'Create a private playlist in YouTube first, or choose one you already own. Videos already there will be skipped.';
     body.appendChild(hint);
 
-    const preview = document.createElement('button');
-    preview.className = 'wl-modal-btn wl-primary';
-    preview.type = 'button';
-    preview.textContent = 'Check playlists';
-    preview.addEventListener('click', () => this._handlers.onPreviewCopy?.(input.value));
-    footer.appendChild(preview);
+    const copy = document.createElement('button');
+    copy.className = 'wl-modal-btn wl-primary';
+    copy.type = 'button';
+    copy.textContent = 'Copy videos';
+    copy.addEventListener('click', () => this._handlers.onCopy?.(input.value));
+    footer.appendChild(copy);
     const back = document.createElement('button');
     back.className = 'wl-modal-btn';
     back.type = 'button';
@@ -496,47 +496,6 @@ const WLModal = {
     back.addEventListener('click', () => this.showModes());
     footer.appendChild(back);
     input.focus();
-  },
-
-  showCopyPreview(preview) {
-    const body = this._body();
-    const footer = this._footer();
-    if (!body) return;
-    this._cancellable = true;
-    this.setStatus('');
-    body.textContent = '';
-    footer.textContent = '';
-    const summary = document.createElement('p');
-    summary.className = 'wl-hint';
-    summary.textContent = `Copy ${preview.copy.length} video${preview.copy.length === 1 ? '' : 's'} to private playlist “${preview.targetTitle}”. ${preview.alreadyPresent} already there or repeated in the source; ${preview.unavailable} unavailable.`;
-    body.appendChild(summary);
-    for (const video of preview.copy.slice(0, 20)) {
-      const item = document.createElement('p');
-      item.className = 'wl-modal-item';
-      item.textContent = video.title;
-      body.appendChild(item);
-    }
-    if (preview.copy.length > 20) {
-      const more = document.createElement('p');
-      more.className = 'wl-hint';
-      more.textContent = `And ${preview.copy.length - 20} more.`;
-      body.appendChild(more);
-    }
-    if (preview.copy.length) {
-      const confirm = document.createElement('button');
-      confirm.className = 'wl-modal-btn wl-primary';
-      confirm.type = 'button';
-      confirm.textContent = `Copy ${preview.copy.length} videos`;
-      confirm.addEventListener('click', () => this._handlers.onConfirmCopy?.());
-      footer.appendChild(confirm);
-    }
-    const back = document.createElement('button');
-    back.className = 'wl-modal-btn';
-    back.type = 'button';
-    back.textContent = 'Back';
-    back.addEventListener('click', () => this.showCopyTargetForm());
-    footer.appendChild(back);
-    footer.children[0]?.focus();
   },
 
   showCopyResult({ targetId, targetTitle, added, unavailable, alreadyPresent }) {

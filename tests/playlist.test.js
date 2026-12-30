@@ -86,7 +86,7 @@ describe('WLPlaylist copying', () => {
   it('waits for copied videos to appear in the destination', async () => {
     const playlist = load();
     let reads = 0;
-    playlist.read = async () => ++reads === 1 ? [] : [{ id: 'a' }];
+    playlist.readForCopy = async () => ++reads === 1 ? [] : [{ id: 'a' }];
     assert.deepEqual([...await playlist.verifyAdded('PLtarget123', [{ id: 'a' }], { timeoutMs: 100, intervalMs: 1 })], []);
     assert.equal(reads, 2);
   });

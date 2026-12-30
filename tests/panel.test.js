@@ -323,54 +323,47 @@ describe('page observer', () => {
 });
 
 describe('copy to private playlist', () => {
-  const source = [{ id: 'a', setVideoId: 'A', title: 'Lesson 1' }];
-  const target = [];
-
-  it('previews before writing and copies only after confirmation', async () => {
-    const shown = [];
-    const writes = [];
+  function loadCopy({ source, candidates }) {
+    const shown = { errors: [], results: [], writes: [] };
     const panel = loadPanel({
       WLPlaylist: {
         playlistIdFromInput: () => 'PLtarget123',
         privateTarget: async () => ({ title: 'My course' }),
-        read: async (id) => id === 'WL' ? source : target,
-        copyCandidates: () => ({ copy: source, unavailable: 0, alreadyPresent: 0 }),
-        addEntries: async (id, videos) => { writes.push([id, videos.length]); return videos.length; },
+        readForCopy: async (id) => (id === 'WL' ? source : []),
+        copyCandidates: () => ({ copy: candidates, unavailable: 0, alreadyPresent: 0 }),
+        addEntries: async (id, videos) => { shown.writes.push([id, videos.length]); return videos.length; },
         verifyAdded: async () => [],
       },
       WLModal: {
-        removeTrigger() {}, close() {},
-        showBusy() {}, showError() {}, setStatus() {},
-        showCopyPreview(preview) { shown.push(preview); },
-        showCopyResult(result) { shown.push(result); },
+        removeTrigger() {}, close() {}, showBusy() {}, setStatus() {},
+        showCopyResult(result) { shown.results.push(result); },
+        showError(message) { shown.errors.push(message); },
       },
     });
-    await panel.previewCopy('https://www.youtube.com/playlist?list=PLtarget123');
-    assert.equal(shown.length, 1);
-    assert.equal(writes.length, 0);
-    await panel.confirmCopy();
-    assert.deepEqual(writes, [['PLtarget123', 1]]);
-    assert.equal(shown[1].added, 1);
+    return { panel, shown };
+  }
+  const lessons = [{ id: 'a', setVideoId: null, title: 'Lesson 1' }];
+
+  it('copies straight away and reports what was added', async () => {
+    const { panel, shown } = loadCopy({ source: lessons, candidates: lessons });
+    await panel.copyPlaylist('https://www.youtube.com/playlist?list=PLtarget123');
+    assert.deepEqual(shown.writes, [['PLtarget123', 1]]);
+    assert.equal(shown.results[0].added, 1);
+    assert.equal(shown.results[0].targetTitle, 'My course');
   });
 
-  it('refuses to copy if the destination changed after preview', async () => {
-    let reads = 0;
-    let writes = 0;
-    const errors = [];
-    const panel = loadPanel({
-      WLPlaylist: {
-        playlistIdFromInput: () => 'PLtarget123',
-        privateTarget: async () => ({ title: 'My course' }),
-        read: async (id) => id === 'WL' ? source : (++reads === 1 ? target : [{ id: 'x', setVideoId: 'X' }]),
-        copyCandidates: () => ({ copy: source, unavailable: 0, alreadyPresent: 0 }),
-        addEntries: async () => { writes++; },
-      },
-      WLModal: { removeTrigger() {}, close() {}, showBusy() {}, showCopyPreview() {}, showError(message) { errors.push(message); } },
-    });
-    await panel.previewCopy('PLtarget123');
-    await panel.confirmCopy();
-    assert.equal(writes, 0);
-    assert.match(errors[0], /changed since the preview/);
+  it('writes nothing when every video is already there', async () => {
+    const { panel, shown } = loadCopy({ source: lessons, candidates: [] });
+    await panel.copyPlaylist('PLtarget123');
+    assert.equal(shown.writes.length, 0);
+    assert.equal(shown.results[0].added, 0);
+  });
+
+  it('reports an unreadable source instead of copying nothing', async () => {
+    const { panel, shown } = loadCopy({ source: [], candidates: [] });
+    await panel.copyPlaylist('PLtarget123');
+    assert.equal(shown.writes.length, 0);
+    assert.match(shown.errors[0], /Could not read any videos/);
   });
 });
 

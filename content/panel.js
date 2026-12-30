@@ -6,7 +6,6 @@ const WLPanel = {
   currentSortOrder: [],
   currentPlaylistId: null,
   _duplicatePreview: null,
-  _copyPreview: null,
   // 'shown' or 'hidden' while this playlist has stored headings, else null.
   // Drives the Show/Hide headings chip beside Organize.
   _headingsState: null,
@@ -16,11 +15,10 @@ const WLPanel = {
       onSort: (mode) => this.runSort(mode),
       onFindDuplicates: () => this.findDuplicates(),
       onCopyPlaylist: () => this.startCopy(),
-      onPreviewCopy: (input) => this.previewCopy(input),
-      onConfirmCopy: () => this.confirmCopy(),
+      onCopy: (input) => this.copyPlaylist(input),
       onRemoveDuplicates: () => this.removeDuplicates(),
       onClearHeadings: () => this.clearHeadings(),
-      onCancel: () => { this._runId++; this.currentSortOrder = []; this._duplicatePreview = null; this._copyPreview = null; },
+      onCancel: () => { this._runId++; this.currentSortOrder = []; this._duplicatePreview = null; },
     }, { hasHeadings: this._headingsState !== null });
   },
 
@@ -31,68 +29,42 @@ const WLPanel = {
   },
 
   startCopy() {
-    this._copyPreview = null;
     WLModal.showCopyTargetForm();
   },
 
-  async previewCopy(input) {
+  async copyPlaylist(input) {
     const runId = ++this._runId;
-    this._copyPreview = null;
     const sourceId = new URL(location.href).searchParams.get('list');
     try {
       const targetId = WLPlaylist.playlistIdFromInput(input);
       if (targetId === sourceId) throw new Error('Choose a different playlist as the destination.');
       WLModal.showBusy('Checking source and private destination...');
-      const targetInfo = await WLPlaylist.privateTarget(targetId);
-      const [source, target] = await Promise.all([WLPlaylist.read(sourceId), WLPlaylist.read(targetId)]);
+      const { title: targetTitle } = await WLPlaylist.privateTarget(targetId);
+      const [source, target] = await Promise.all([WLPlaylist.readForCopy(sourceId), WLPlaylist.readForCopy(targetId)]);
       if (runId !== this._runId) return;
-      const candidates = WLPlaylist.copyCandidates(source, target);
-      this._copyPreview = {
-        sourceId, targetId, targetTitle: targetInfo.title,
-        sourceOrder: source.map(video => video.setVideoId),
-        targetOrder: target.map(video => video.setVideoId),
-        ...candidates,
-      };
-      WLModal.showCopyPreview(this._copyPreview);
-    } catch (err) {
-      if (runId === this._runId) WLModal.showError(err.message);
-    }
-  },
-
-  async confirmCopy() {
-    const preview = this._copyPreview;
-    if (!preview?.copy.length) return;
-    this._copyPreview = null;
-    const runId = this._runId;
-    if (new URL(location.href).searchParams.get('list') !== preview.sourceId) return;
-    try {
-      WLModal.showBusy('Verifying both playlists...');
-      await WLPlaylist.privateTarget(preview.targetId);
-      const [source, target] = await Promise.all([
-        WLPlaylist.read(preview.sourceId), WLPlaylist.read(preview.targetId),
-      ]);
-      if (runId !== this._runId) return;
-      const same = (videos, order) => videos.length === order.length &&
-        videos.every((video, index) => video.setVideoId === order[index]);
-      if (!same(source, preview.sourceOrder) || !same(target, preview.targetOrder)) {
-        WLModal.showError('A playlist changed since the preview. Start the copy again to review the new contents.');
+      if (new URL(location.href).searchParams.get('list') !== sourceId) return;
+      if (!source.length) throw new Error('Could not read any videos from this playlist, so there is nothing to copy.');
+      const { copy, unavailable, alreadyPresent } = WLPlaylist.copyCandidates(source, target);
+      const result = { targetId, targetTitle, unavailable, alreadyPresent };
+      if (!copy.length) {
+        WLModal.showCopyResult({ ...result, added: 0 });
         return;
       }
-      WLModal.showBusy(`Copying 0 of ${preview.copy.length} videos...`, { cancellable: false });
-      const added = await WLPlaylist.addEntries(preview.targetId, preview.copy, {
+      WLModal.showBusy(`Copying 0 of ${copy.length} videos...`, { cancellable: false });
+      const added = await WLPlaylist.addEntries(targetId, copy, {
         onProgress: (count, total) => WLModal.setStatus(`${count} / ${total}`),
       });
       if (runId !== this._runId) return;
       WLModal.showBusy('Checking copied videos...', { cancellable: false });
-      const missing = await WLPlaylist.verifyAdded(preview.targetId, preview.copy);
+      const missing = await WLPlaylist.verifyAdded(targetId, copy);
       if (missing.length) {
-        const titles = preview.copy.filter(video => missing.includes(video.id)).slice(0, 5)
+        const titles = copy.filter(video => missing.includes(video.id)).slice(0, 5)
           .map(video => video.title).join(', ');
         WLModal.showError(`YouTube accepted the copy, but ${missing.length} video${missing.length === 1 ? '' : 's'} have not appeared yet: ${titles}. Check the destination before retrying.`);
         return;
       }
       if (runId !== this._runId) return;
-      WLModal.showCopyResult({ ...preview, added });
+      WLModal.showCopyResult({ ...result, added });
     } catch (err) {
       if (runId === this._runId) WLModal.showError(err.message);
     }
@@ -276,7 +248,7 @@ const WLPanel = {
       if (runId !== this._runId) return;
 
       if (!videos || videos.length === 0) {
-        WLModal.showError('No videos found on this playlist.');
+        WLModal.showError("No videos here can be reordered. If this is someone else's playlist, use Copy to my private playlist and sort your copy.");
         return;
       }
 
@@ -612,7 +584,6 @@ function resetForNavigation() {
   WLPanel.currentSortOrder = [];
   WLPanel.currentPlaylistId = null;
   WLPanel._duplicatePreview = null;
-  WLPanel._copyPreview = null;
   WLModal.close();
   WLModal.removeTrigger();
   WLInnerTube.resetConfig();

@@ -10,9 +10,9 @@ A browser extension that sorts a YouTube playlist — most usefully **Watch Late
 - **Sort by title** — A to Z. Local, instant, no API key
 - **Sort by channel** — channel name A to Z, then title. Local, instant, no API key
 - **Sort by upload age** — newest or oldest upload first. Fetches each video's date from YouTube; no API key
-- **Sort by learning order (AI)** — puts course lessons in a likely first-to-last sequence using titles and channels. Supports up to 150 available videos; uses your configured AI model
+- **Sort by learning order (AI)** — combines courses on the same subject into one path, first lessons first. Supports up to 150 available videos; uses your configured AI model
 - **Remove duplicates** — lists later copies of the same video, then removes them when you confirm, keeping the first occurrence in playlist order. No API key
-- **Copy to my private playlist** — from a public playlist, enter the URL of a private playlist you own, review what will be copied, and confirm. Unavailable and already-present videos are skipped. Uses your signed-in YouTube session, without YouTube Data API quota.
+- **Copy to my private playlist** — from a public playlist, enter the URL of a private playlist you own and the videos are copied straight into it. Unavailable and already-present videos are skipped. Uses your signed-in YouTube session, without YouTube Data API quota.
 - Choosing a sort applies it to the playlist straight away: there is no preview step and no undo
 - Before moving anything, the extension switches the playlist to **Manual** sort if it is on another sort (a reorder only shows through the Manual view). It then sends the moves in one batched request and, after an AI topic sort, draws group headings into the playlist
 - A **Hide headings / Show headings** chip after Organize toggles the headings; they are dropped on their own once the playlist's videos change or you pick another sort in YouTube's own sort menu
@@ -29,18 +29,18 @@ Group headings show the time left to watch. Videos less than 10% watched count a
 
 ## Sort by learning order
 
-Use this for a playlist of lessons, such as a course or a tutorial series, that has ended up out of sequence.
+Use this for a playlist of lessons, such as a tutorial series, or several courses on one subject that you want to work through together.
 
-When you choose it, the extension sends your AI provider the title and channel of each available video, with an ID for its place in the playlist. The model is asked to keep lessons from the same course together, to put introductions and prerequisites before advanced lessons, and to follow episode numbers and series labels where the titles have them. Videos that are unrelated to each other should keep the order they already had. The extension then applies that order to the playlist straight away.
+When you choose it, the extension sends your AI provider the title of each available video, the channel where YouTube supplies it, and a number for its place in the playlist. The model is asked which videos belong to each course, what order each course's lessons come in, and which courses cover the same subject. The extension then combines courses on a subject lesson by lesson: the first lesson of each, then the second of each, and so on. When a shorter course runs out, the longer one carries on. The new order is applied to the playlist straight away.
 
-The order is the model's best judgement from the names alone. It does not watch the videos or read their descriptions, and it does not use your Sort prompt. Vague or unnumbered titles can end up in the wrong place, so look through the result before you start the course.
+Courses are matched by lesson position, not by topic, so lesson 5 of one course may not cover the same ground as lesson 5 of another. The model works from the names alone: it does not watch the videos or read their descriptions, and it does not use your Sort prompt. Look through the result before you start.
 
 - It needs the same provider setup as Analyze and sort (AI).
 - It handles up to 150 available videos.
 - If the model's answer leaves out or repeats a video, nothing is moved and you see an error.
 - It adds no group headings, and removes any left by an earlier sort.
 
-![A private practice playlist of guitar lessons, with the Organize chip in the filter row](docs/screenshots/learning-order-sort.png)
+![A private practice playlist of guitar lessons, with the Organize chip in the filter row](docs/screenshots/sort-by-learning-order.png)
 
 ## Screenshots
 
