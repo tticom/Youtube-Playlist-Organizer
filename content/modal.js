@@ -303,10 +303,17 @@ const WLModal = {
 
   // ── States ─────────────────────────────────────────────────────────────
 
+  /** Where Try Again goes, when not back to the mode choice. */
+  _retry: null,
+
+  setRetry(retry) { this._retry = retry; },
+
   showModes() {
     const body = this._body();
     const footer = this._footer();
     if (!body) return;
+
+    this._retry = null;
 
     this._cancellable = true;
 
@@ -459,6 +466,56 @@ const WLModal = {
     footer.children[0]?.focus();
   },
 
+  /** The step before an AI sort: edit the prompt for this run, then start it. */
+  showPromptReview({ mode, prompt = '', removeDuplicates = false, onRun }) {
+    const body = this._body();
+    const footer = this._footer();
+    if (!body) return;
+    this._cancellable = true;
+    this._retry = null;
+    this.setStatus('');
+    body.textContent = '';
+    footer.textContent = '';
+
+    const label = document.createElement('label');
+    label.className = 'wl-copy-label';
+    label.textContent = mode === 'learning' ? 'Learning order prompt' : 'Sort prompt';
+    const input = document.createElement('textarea');
+    input.className = 'wl-copy-input wl-prompt-input';
+    input.rows = 10;
+    input.maxLength = 3500;
+    input.value = prompt;
+    label.appendChild(input);
+    body.appendChild(label);
+
+    const hint = document.createElement('p');
+    hint.className = 'wl-hint';
+    hint.textContent = 'Changes here apply to this run only. Save a new default in the extension’s settings.';
+    body.appendChild(hint);
+
+    const dedupe = document.createElement('label');
+    dedupe.className = 'wl-check';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = removeDuplicates;
+    dedupe.append(check, 'Remove duplicates: delete later copies of the same video from this playlist, keeping the first');
+    body.appendChild(dedupe);
+
+    const run = document.createElement('button');
+    run.className = 'wl-modal-btn wl-primary';
+    run.type = 'button';
+    run.textContent = 'Sort';
+    run.addEventListener('click', () => onRun(input.value, check.checked));
+    footer.appendChild(run);
+    const back = document.createElement('button');
+    back.className = 'wl-modal-btn';
+    back.type = 'button';
+    back.textContent = 'Back';
+    back.addEventListener('click', () => this.showModes());
+    footer.appendChild(back);
+    input.focus();
+  },
+
   showCopyTargetForm() {
     const body = this._body();
     const footer = this._footer();
@@ -550,7 +607,7 @@ const WLModal = {
     back.className = 'wl-modal-btn';
     back.type = 'button';
     back.textContent = 'Try Again';
-    back.addEventListener('click', () => this.showModes());
+    back.addEventListener('click', () => (this._retry ? this._retry() : this.showModes()));
 
     const close = document.createElement('button');
     close.className = 'wl-modal-btn';

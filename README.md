@@ -24,20 +24,21 @@ Group headings show the time left to watch. Videos less than 10% watched count a
 
 1. Install the extension and open its toolbar popup. Choose an AI provider and model, enter its API key if required, then edit the **Sort prompt** and click **Save**. The non-AI sorts need no provider setup.
 2. Open a YouTube playlist and click **Organize**. In Firefox, grant YouTube access in the popup and reload the playlist if Organize is missing.
-3. Choose **Analyze and sort (AI)** to use your prompt, or choose another sort mode. The playlist is reordered as soon as the sort is worked out. **Cancel** stops it only until the moves are sent.
+3. Choose **Analyze and sort (AI)** to use your prompt, or choose another sort mode. The AI sorts first show the prompt, which you can edit for that run; press **Sort** to start. The playlist is reordered as soon as the sort is worked out. **Cancel** stops it only until the moves are sent.
 4. Use **Hide headings / Show headings** beside Organize to control the browser-only group labels after an AI sort.
 
 ## Sort by learning order
 
 Use this for a playlist of lessons, such as a tutorial series, or several courses on one subject that you want to work through together.
 
-When you choose it, the extension sends your AI provider the title of each available video, the channel where YouTube supplies it, and a number for its place in the playlist. The model is asked which videos belong to each course, what order each course's lessons come in, and which courses cover the same subject. The extension then combines courses on a subject lesson by lesson: the first lesson of each, then the second of each, and so on. When a shorter course runs out, the longer one carries on. The new order is applied to the playlist straight away.
+Choosing it shows the **Learning order prompt**, which you can edit for that run; set the default in the toolbar popup. The reply format is fixed by the extension. When you press **Sort**, the extension sends your AI provider the title of each available video, the channel where YouTube supplies it, and a number for its place in the playlist. The model is asked which videos belong to each course, what order each course's lessons come in, and which courses cover the same subject. The extension then combines courses on a subject lesson by lesson: the first lesson of each, then the second of each, and so on. When a shorter course runs out, the longer one carries on. The new order is applied to the playlist straight away.
 
 Courses are matched by lesson position, not by topic, so lesson 5 of one course may not cover the same ground as lesson 5 of another. The model works from the names alone: it does not watch the videos or read their descriptions, and it does not use your Sort prompt. Look through the result before you start.
 
 - It needs the same provider setup as Analyze and sort (AI).
 - It handles up to 150 available videos.
-- If the model's answer leaves out or repeats a video, nothing is moved and you see an error.
+- Videos the model repeats are counted once. If it skips up to 10% of them, each goes beside the nearest video from the same channel (or at the end) and you are told how many. If it skips more, nothing is moved and you see an error.
+- **Remove duplicates**, a box on the prompt step (also for Analyze and sort), leaves later copies out of the sort and deletes them from the playlist once the sort is worked out. It is off by default.
 - It adds no group headings, and removes any left by an earlier sort.
 
 ![A private practice playlist of guitar lessons, with the Organize chip in the filter row](docs/screenshots/sort-by-learning-order.png)
@@ -113,8 +114,9 @@ Only the AI sorts need any of this; the duration, title, channel and upload-age 
 2. **API key** — paste a key for that provider. The **Get a key** link opens the right page. Ollama needs no key.
 3. **Base URL** — only shown for Ollama and the custom option; leave the default unless your server lives elsewhere.
 4. **Model** — click **Load models** to fetch the provider's list. If listing fails, type a model id instead.
-5. **Sort prompt** — write your grouping and ordering rules here. The supplied example puts **Unclassified** first, then Guitar & Music tuition, News, Science, History, Entertainment, and Biblical & Mystical & Esoteric topics. It asks for videos within each category to run longest to shortest and lets the model create additional categories. Edit the text to change any of these rules; **Reset to example** restores it. The model interprets the prompt and its result is applied directly; if it misses your instructions, edit the prompt and sort again.
-6. **Save**.
+5. **Sort prompt** — write your grouping and ordering rules here. The supplied example puts **Unclassified** first, then Guitar & Music tuition, News, Science, History, Entertainment, and Biblical & Mystical & Esoteric topics. It asks for videos within each category to run shortest to longest and lets the model create additional categories. Edit the text to change any of these rules; **Reset to example** restores it. The model interprets the prompt and its result is applied directly; if it misses your instructions, edit the prompt and sort again.
+6. **Learning order prompt** — how **Sort by learning order (AI)** decides what a course is and what order lessons go in. **Reset to default** restores the supplied text.
+7. **Save**.
 
 ## Providers
 
@@ -133,7 +135,7 @@ Your key is stored in the browser's extension sync storage and is only ever sent
 
 - **It uses YouTube's unofficial InnerTube API**, the one the page itself calls. Google does not endorse this, and YouTube can change it and break the extension at any time.
 - **Reordering writes to the real playlist, immediately and with no undo.** To keep the original order, use **Copy to my private playlist** and sort the copy.
-- **Removing duplicates deletes playlist entries.** It requires a separate Remove click. Entries without a video ID are skipped because duplicates cannot be identified reliably.
+- **Removing duplicates deletes playlist entries.** It requires a separate Remove click, or ticking **Remove duplicates** before an AI sort, which shows no list first. Entries without a video ID are skipped because duplicates cannot be identified reliably.
 - **Group headings exist only in your browser.** The extension draws them; YouTube stores nothing but the new order, so other devices see the order without the headings.
 - **Playlists over ~5,000 videos exceed the 50-page read limit.** The extension shows an error and will not sort a partial playlist.
 - **The Manual sort switch relies on YouTube's menu order.** Before moving anything, the extension opens the playlist's sort menu and picks its first entry, which YouTube lists as Manual in every language. If YouTube ever reorders that menu, pick Manual yourself before sorting.

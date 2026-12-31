@@ -55,6 +55,8 @@ const els = {
   hint: $('#provider-hint'),
   sortPrompt: $('#sort-prompt'),
   resetPrompt: $('#reset-prompt-btn'),
+  learningPrompt: $('#learning-prompt'),
+  resetLearning: $('#reset-learning-btn'),
   save: $('#save-btn'),
   status: $('#status'),
 };
@@ -108,6 +110,7 @@ function formSettings() {
     baseUrl: SHOW_URL_FOR.has(provider.id) ? els.baseUrl.value.trim() : '',
     model: currentModel(),
     sortPrompt: els.sortPrompt.value,
+    learningPrompt: els.learningPrompt.value,
   };
 }
 
@@ -129,6 +132,7 @@ function render(settings) {
   fillModels(settings.model ? [settings.model] : [], settings.model, null);
   if (!settings.model) useModelText('');
   els.sortPrompt.value = settings.sortPrompt;
+  els.learningPrompt.value = settings.learningPrompt;
 }
 
 for (const p of PROVIDERS) {
@@ -174,6 +178,10 @@ els.loadModels.addEventListener('click', async () => {
 
 els.resetPrompt.addEventListener('click', () => {
   els.sortPrompt.value = DEFAULT_SETTINGS.sortPrompt;
+});
+
+els.resetLearning.addEventListener('click', () => {
+  els.learningPrompt.value = DEFAULT_SETTINGS.learningPrompt;
 });
 
 $('#settings-form').addEventListener('submit', async (event) => {

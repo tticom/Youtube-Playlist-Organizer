@@ -268,3 +268,14 @@ html[dark] .wl-modal-backdrop {
   font-size: 1.2rem;
   line-height: 1.8rem;
 }
+
+.wl-prompt-input { resize: vertical; font: inherit; line-height: 1.4; }
+.wl-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 20px;
+  font-size: 1.3rem;
+  line-height: 1.8rem;
+  cursor: pointer;
+}

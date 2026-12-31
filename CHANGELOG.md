@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.7.10] - 2026-12-31
+
+### Changed
+- The example Sort prompt now orders videos within a category shortest to longest. A prompt you have already saved is not changed.
+
+### Added
+- The AI sorts show their prompt before running, so you can edit it for that run.
+- A **Learning order prompt** setting with a default.
+- A **Remove duplicates** box on that step, which deletes later copies as part of the sort.
+
+### Fixed
+- **Sort by learning order** no longer fails when the model skips a few videos (10% or fewer). They are placed by channel, or at the end.
+
 ## [0.7.9] - 2026-12-30
 
 ### Added
@@ -116,7 +129,8 @@ First public release. Everything below landed between the last private build (0.
 
 Private development builds: InnerTube-based read and batched reorder, Anthropic-only classification, duration sort, heading injection that keeps YouTube's drag-to-reorder working, unlisted Firefox signing.
 
-[Unreleased]: https://github.com/dancormier/youtube-playlist-organizer/compare/v0.7.9...HEAD
+[Unreleased]: https://github.com/tticom/Youtube-Playlist-Organizer/compare/v0.7.10...HEAD
+[0.7.10]: https://github.com/tticom/Youtube-Playlist-Organizer/releases/tag/v0.7.10
 [0.7.9]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.9
 [0.7.8]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.8
 [0.7.7]: https://github.com/dancormier/youtube-playlist-organizer/releases/tag/v0.7.7

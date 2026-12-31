@@ -22,8 +22,8 @@ describe('orderForLearning', () => {
   });
 
   it('rejects an incomplete model answer', async () => {
-    await assert.rejects(orderForLearning(settings, videos, response([2, 2])), /omitted or duplicated.*listed 1 of 2/);
-    await assert.rejects(orderForLearning(settings, videos, response([1, 3])), /omitted or duplicated/);
+    await assert.rejects(orderForLearning(settings, videos, response([2, 2])), /omitted too many.*listed 1 of 2/);
+    await assert.rejects(orderForLearning(settings, videos, response([1, 3])), /omitted too many/);
   });
 
   it('asks with short numbers, not the long entry ids', async () => {
@@ -51,6 +51,29 @@ describe('orderForLearning', () => {
   it('rejects an answer that leaves a course out', async () => {
     await assert.rejects(orderForLearning(settings, lessons, answer([{ courses: [[1, 2, 3, 4]] }])),
       /listed 4 of 7/);
+  });
+
+  it('places a few skipped videos beside their channel and reports how many', async () => {
+    const many = Array.from({ length: 82 }, (_, i) => video({
+      id: String(i + 1), setVideoId: String(i + 1), channel: i < 41 ? 'One' : 'Two',
+    }));
+    const listed = many.map((_, i) => i + 1).filter(id => id !== 1 && id !== 50);
+    let repaired;
+    const order = await orderForLearning(settings, many,
+      answer([{ courses: [[...listed, 2]] }]), { onRepair: (count) => { repaired = count; } });
+    assert.equal(repaired, 2);
+    assert.deepEqual(order.map(v => v.id), many.map(v => v.id));
+  });
+
+  it('puts the edited prompt in front of the fixed reply format', async () => {
+    let prompt;
+    await orderForLearning({ ...settings, learningPrompt: 'Theory before technique.' }, videos, async (url, init) => {
+      prompt = JSON.parse(init.body).messages[0].content;
+      return response([1, 2])();
+    });
+    assert.match(prompt, /Theory before technique\./);
+    assert.match(prompt, /Return ONLY JSON/);
+    assert.doesNotMatch(prompt, /teacher's series/);
   });
 
   it('leaves out a channel YouTube did not supply', async () => {

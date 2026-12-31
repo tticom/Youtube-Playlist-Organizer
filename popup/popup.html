@@ -55,8 +55,17 @@
           <label for="sort-prompt">Sort prompt</label>
           <button type="button" class="wl-link" id="reset-prompt-btn">Reset to example</button>
         </div>
-        <textarea id="sort-prompt" rows="7" spellcheck="true"></textarea>
-        <p class="wl-help">Analyze and sort (AI) uses this prompt for categories, group order, and video order. The model can add categories. The result is applied to the playlist straight away.</p>
+        <textarea id="sort-prompt" rows="7" maxlength="3500" spellcheck="true"></textarea>
+        <p class="wl-help">Analyze and sort (AI) uses this prompt for categories, group order, and video order. The model can add categories. The result is applied to the playlist straight away. You can edit it for a single run before it starts.</p>
+      </div>
+
+      <div class="wl-field">
+        <div class="wl-field-head">
+          <label for="learning-prompt">Learning order prompt</label>
+          <button type="button" class="wl-link" id="reset-learning-btn">Reset to default</button>
+        </div>
+        <textarea id="learning-prompt" rows="9" maxlength="3500" spellcheck="true"></textarea>
+        <p class="wl-help">Sort by learning order (AI) uses this to decide what a course is and how lessons are ordered. Courses on one subject are alternated. You can edit it for a single run before it starts.</p>
       </div>
 
     </section>

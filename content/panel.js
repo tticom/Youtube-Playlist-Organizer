@@ -12,7 +12,9 @@ const WLPanel = {
 
   openModal() {
     WLModal.open({
-      onSort: (mode) => this.runSort(mode),
+      onSort: (mode) => (mode === 'ai' || mode === 'learning'
+        ? this.reviewSort(mode)
+        : this.runSort(mode)),
       onFindDuplicates: () => this.findDuplicates(),
       onCopyPlaylist: () => this.startCopy(),
       onCopy: (input) => this.copyPlaylist(input),
@@ -231,12 +233,42 @@ const WLPanel = {
   },
 
   /**
+   * Show the prompt for an AI sort before it runs. `draft` restores what the
+   * user had typed when they retry after an error.
+   */
+  async reviewSort(mode, draft) {
+    const runId = ++this._runId;
+    try {
+      let { prompt, removeDuplicates } = draft || {};
+      if (!draft) {
+        WLModal.showBusy('Loading prompt...');
+        const saved = await chrome.runtime.sendMessage({ type: 'GET_PROMPTS' });
+        if (runId !== this._runId) return;
+        if (!saved?.success) {
+          WLModal.showError(saved?.error || 'No response from the extension background script. Reload the page and try again.');
+          return;
+        }
+        prompt = mode === 'learning' ? saved.learningPrompt : saved.sortPrompt;
+      }
+      WLModal.showPromptReview({
+        mode, prompt, removeDuplicates,
+        onRun: (text, remove) => this.runSort(mode, { prompt: text, removeDuplicates: remove }),
+      });
+    } catch (err) {
+      if (runId === this._runId) WLModal.showError(err.message);
+    }
+  },
+
+  /**
    * @param {'ai'|'learning'|'duration'|'title'|'channel'|'upload-newest'|'upload-oldest'} mode
+   * @param {{ prompt?: string, removeDuplicates?: boolean }} [options] from the
+   * review step; AI modes only.
    * The simple modes sort locally and never call the model. Upload-age sorts
    * fetch player metadata first; the other simple modes need no enrichment.
    */
-  async runSort(mode) {
+  async runSort(mode, options) {
     const runId = ++this._runId;
+    if (options) WLModal.setRetry(() => this.reviewSort(mode, options));
 
     try {
       const playlistId = new URL(location.href).searchParams.get('list');
@@ -252,17 +284,24 @@ const WLPanel = {
         return;
       }
 
+      // Left out of the sort now, deleted only once there is an order to apply.
+      const removeIds = options?.removeDuplicates
+        ? WLPlaylist.duplicateEntries(videos).map(v => v.setVideoId)
+        : [];
+      const removing = new Set(removeIds);
+      const kept = videos.filter(v => !removing.has(v.setVideoId));
+
       let result;
       if (mode === 'ai') {
         WLModal.showBusy('Fetching video details...');
-        await WLEnrich.enrich(videos);
+        await WLEnrich.enrich(kept);
         if (runId !== this._runId) return;
 
         WLModal.showBusy('Categorizing with AI...');
-        result = await chrome.runtime.sendMessage({ type: 'ANALYZE', videos });
+        result = await chrome.runtime.sendMessage({ type: 'ANALYZE', videos: kept, prompt: options?.prompt });
       } else if (mode === 'learning') {
         WLModal.showBusy('Ordering lessons with AI...');
-        result = await chrome.runtime.sendMessage({ type: 'LEARNING_ORDER', videos });
+        result = await chrome.runtime.sendMessage({ type: 'LEARNING_ORDER', videos: kept, prompt: options?.prompt });
       } else {
         if (mode === 'upload-newest' || mode === 'upload-oldest') {
           WLModal.showBusy('Fetching upload dates...');
@@ -284,7 +323,11 @@ const WLPanel = {
       }
 
       this.currentSortOrder = result.sortOrder;
-      await this.applySort();
+      const count = result.repaired;
+      const note = count
+        ? `The model skipped ${count} video${count === 1 ? '' : 's'}; ${count === 1 ? 'it was' : 'they were'} placed by channel or at the end.`
+        : '';
+      await this.applySort({ removeIds, note });
     } catch (err) {
       if (runId === this._runId) WLModal.showError(err.message);
     }
@@ -297,7 +340,7 @@ const WLPanel = {
    * @returns {{ result, viewSort } | null} null when superseded or
    *   when the write threw (already shown as an error).
    */
-  async _writeOrder(runId, playlistId, ordered) {
+  async _writeOrder(runId, playlistId, ordered, removeIds = []) {
     // The reorder only shows through the Manual view (content/viewsort.js).
     // Still cancellable: nothing has been written yet.
     WLModal.showBusy('Checking the playlist sort...');
@@ -323,11 +366,17 @@ const WLPanel = {
     }
     if (runId !== this._runId) return null;
 
-    const expected = new Set(ordered);
-    if (previous.length !== ordered.length || expected.size !== ordered.length ||
+    const expected = new Set([...ordered, ...removeIds]);
+    const count = ordered.length + removeIds.length;
+    if (previous.length !== count || expected.size !== count ||
         previous.some(id => !expected.has(id))) {
       WLModal.showError('The playlist changed while it was being sorted. Nothing was moved; sort it again.');
       return null;
+    }
+
+    if (removeIds.length) {
+      previous = await this._removeBeforeSort(runId, playlistId, previous, removeIds);
+      if (!previous) return null;
     }
 
     // Uninterruptible from here: applyOrder() sends the reorder immediately, so
@@ -339,27 +388,61 @@ const WLPanel = {
     try {
       result = await WLPlaylist.applyOrder(playlistId, ordered, { currentOrder: previous });
     } catch (err) {
-      if (runId === this._runId) WLModal.showError(err.message);
+      if (runId === this._runId) WLModal.showError(this._removedNote(removeIds.length) + err.message);
       return null;
     }
     if (runId !== this._runId) return null;
     return { result, viewSort };
   },
 
+  _removedNote(count) {
+    return count ? `${count} duplicate${count === 1 ? ' was' : 's were'} removed, but the sort failed. ` : '';
+  },
+
+  /**
+   * Delete the duplicates and wait for the playlist to show it, so the reorder
+   * is planned against what is really there.
+   * @returns {Promise<string[]|null>} the remaining order, or null after an
+   *   error or when superseded.
+   */
+  async _removeBeforeSort(runId, playlistId, previous, removeIds) {
+    const removed = new Set(removeIds);
+    const remaining = previous.filter(id => !removed.has(id));
+    WLModal.showBusy(`Removing ${removeIds.length} duplicate${removeIds.length === 1 ? '' : 's'}...`, { cancellable: false });
+    try {
+      await WLPlaylist.removeEntries(playlistId, removeIds);
+      // Existing headings refer to the old video set.
+      this._dropHeadings();
+      const started = Date.now();
+      while (Date.now() - started < 15000) {
+        if (runId !== this._runId) return null;
+        const current = (await WLPlaylist.read(playlistId)).map(v => v.setVideoId);
+        if (current.length === remaining.length && current.every(id => !removed.has(id))) {
+          return runId === this._runId ? current : null;
+        }
+        await new Promise(resolve => setTimeout(resolve, 800));
+      }
+      throw new Error('it has not appeared yet');
+    } catch (err) {
+      if (runId === this._runId) WLModal.showError(`Could not confirm duplicate removal: ${err.message}. Nothing was reordered; reload and check the playlist.`);
+      return null;
+    }
+  },
+
   /** The write was sent but never read back, so the playlist's order is unknown. */
-  async _writeNotApplied(runId, viewSort) {
+  async _writeNotApplied(runId, viewSort, removedCount = 0) {
     if (runId !== this._runId) return;
     // Anything but a confirmed Manual view is the likeliest cause, including
     // a chip the selector no longer finds.
     const manualUnconfirmed = viewSort !== 'manual' && viewSort !== 'switched';
-    WLModal.showError(manualUnconfirmed
+    WLModal.showError(this._removedNote(removedCount) + (manualUnconfirmed
       ? 'Sort was sent but the new order did not appear. This playlist is not on Manual sort: pick Manual in the sort menu above the list, then try again.'
-      : 'Sort was sent but the new order did not appear. Reload and check the playlist.');
+      : 'Sort was sent but the new order did not appear. Reload and check the playlist.'));
   },
 
   /** Refresh the visible list after YouTube confirms a playlist edit. */
-  _announceAndReload(runId, waitedMs, label = 'Sort') {
-    WLModal.showBusy(`${label} complete in ${(waitedMs / 1000).toFixed(1)}s. Refreshing...`, { cancellable: false });
+  _announceAndReload(runId, waitedMs, label = 'Sort', note = '') {
+    WLModal.showBusy(`${label} complete in ${(waitedMs / 1000).toFixed(1)}s. ${note ? `${note} ` : ''}Refreshing...`, { cancellable: false });
     setTimeout(async () => {
       if (runId !== this._runId) return;
       try {
@@ -369,20 +452,20 @@ const WLPanel = {
         // Still refresh if the extension context changed before the request.
         if (runId === this._runId) location.reload();
       }
-    }, 1200);
+    }, note ? 6000 : 1200);
   },
 
-  async applySort() {
+  async applySort({ removeIds = [], note = '' } = {}) {
     const runId = this._runId;
     const playlistId = this.currentPlaylistId;
     const orderedSetVideoIds = this.currentSortOrder.map(v => v.setVideoId);
 
-    const written = await this._writeOrder(runId, playlistId, orderedSetVideoIds);
+    const written = await this._writeOrder(runId, playlistId, orderedSetVideoIds, removeIds);
     if (!written) return;
     const { result, viewSort } = written;
 
     if (!result.applied) {
-      await this._writeNotApplied(runId, viewSort);
+      await this._writeNotApplied(runId, viewSort, removeIds.length);
       return;
     }
 
@@ -424,7 +507,7 @@ const WLPanel = {
     // "Sort complete" and reload the page the user already left.
     if (runId !== this._runId) return;
 
-    this._announceAndReload(runId, result.waitedMs);
+    this._announceAndReload(runId, result.waitedMs, 'Sort', note);
   },
 
   _headingsRestoredFor: null,
