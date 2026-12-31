@@ -691,3 +691,56 @@ describe('WLModal.open without innerHTML', () => {
     assert.equal(modal._body().children[0].className, 'wl-mode-choice');
   });
 });
+
+describe('WLModal prompt review', () => {
+  function setup() {
+    const { make, document } = fakeUi();
+    const modal = loadGlobal('content/modal.js', 'WLModal', { document });
+    const body = make('div');
+    const footer = make('div');
+    modal._body = () => body;
+    modal._footer = () => footer;
+    modal._handlers = {};
+    let modes = 0;
+    const showModes = modal.showModes;
+    modal.showModes = function () { modes++; showModes.call(this); };
+    const button = (text) => footer.children.find(el => el.textContent === text);
+    return { modal, body, button, modes: () => modes };
+  }
+
+  it('starts from the saved prompt and runs with the edited one', () => {
+    const { modal, body, button, modes } = setup();
+    const runs = [];
+    modal.showPromptReview({ mode: 'learning', prompt: 'saved', onRun: (...args) => runs.push(args) });
+    const input = body.children[0].children[0];
+    const check = body.children[2].children[0];
+    assert.equal(input.value, 'saved');
+    assert.equal(check.checked, false);
+    input.value = 'edited';
+    check.checked = true;
+    button('Sort')._listeners.click();
+    assert.deepEqual(runs, [['edited', true]]);
+    button('Back')._listeners.click();
+    assert.equal(modes(), 1);
+  });
+
+  it('restores a ticked box', () => {
+    const { modal, body } = setup();
+    modal.showPromptReview({ mode: 'ai', prompt: 'p', removeDuplicates: true, onRun() {} });
+    assert.equal(body.children[2].children[0].checked, true);
+  });
+
+  it('sends Try Again to the retry when set, and forgets it at the mode choice', () => {
+    const { modal, button, modes } = setup();
+    let retries = 0;
+    modal.setRetry(() => { retries++; });
+    modal.showError('x');
+    button('Try Again')._listeners.click();
+    assert.deepEqual([retries, modes()], [1, 0]);
+
+    modal.showModes();
+    modal.showError('y');
+    button('Try Again')._listeners.click();
+    assert.deepEqual([retries, modes()], [1, 2]);
+  });
+});

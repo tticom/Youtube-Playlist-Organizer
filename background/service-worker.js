@@ -12,12 +12,21 @@ const ICON_DEFAULT = { 16: '/icons/icon16.png', 48: '/icons/icon48.png', 128: '/
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'ANALYZE') {
-    handleAnalyze(message.videos).then(sendResponse);
+    handleAnalyze(message.videos, message.prompt).then(sendResponse);
     return true;
   }
 
   if (message.type === 'LEARNING_ORDER') {
-    handleLearningOrder(message.videos).then(sendResponse);
+    handleLearningOrder(message.videos, message.prompt).then(sendResponse);
+    return true;
+  }
+
+  // Only the prompts: the page's content script has no use for the API key.
+  if (message.type === 'GET_PROMPTS') {
+    loadSettings().then(
+      ({ sortPrompt, learningPrompt }) => sendResponse({ success: true, sortPrompt, learningPrompt }),
+      err => sendResponse({ success: false, error: err.message }),
+    );
     return true;
   }
 
@@ -59,7 +68,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-async function handleAnalyze(videos) {
+/** `prompt` is the text reviewed for this run; blank means the saved one. */
+async function handleAnalyze(videos, prompt) {
   try {
     const settings = await loadSettings();
     const provider = getProvider(settings.provider);
@@ -68,18 +78,22 @@ async function handleAnalyze(videos) {
     }
 
     const classifiable = videos.filter(v => !v.unavailable);
-    const clusters = await categorizeVideos(settings, classifiable);
+    const clusters = await categorizeVideos(
+      { ...settings, sortPrompt: prompt?.trim() || settings.sortPrompt }, classifiable);
     return { success: true, sortOrder: buildPromptSortOrder(videos, clusters) };
   } catch (err) {
     return { success: false, error: err.message };
   }
 }
 
-async function handleLearningOrder(videos) {
+async function handleLearningOrder(videos, prompt) {
   try {
     const settings = await loadSettings();
-    const sortOrder = await orderForLearning(settings, videos);
-    return { success: true, sortOrder };
+    let repaired = 0;
+    const sortOrder = await orderForLearning(
+      { ...settings, learningPrompt: prompt?.trim() || settings.learningPrompt },
+      videos, fetch, { onRepair: (count) => { repaired = count; } });
+    return { success: true, sortOrder, repaired };
   } catch (err) {
     return { success: false, error: err.message };
   }

@@ -1378,3 +1378,95 @@ describe('background reply and SPA navigation guards', () => {
     assert.equal(removed, before + 1);
   });
 });
+
+describe('AI sort review step and duplicate removal', () => {
+  const list = [
+    { id: 'v1', setVideoId: 'A' }, { id: 'v2', setVideoId: 'B' }, { id: 'v1', setVideoId: 'C' },
+  ];
+
+  function setup({ reply, applyOrder } = {}) {
+    const log = [];
+    const errors = [];
+    const reviews = [];
+    let live = list;
+    const WLPanel = loadPanel({
+      setTimeout: () => 0,
+      WLModal: {
+        mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle() {}, verifyTrigger() { return { present: false }; },
+        close() {}, open() {}, showBusy() {}, setStatus() {}, setRetry(fn) { this.retry = fn; },
+        showError(message) { errors.push(message); this.retry?.(); },
+        showPromptReview(view) { reviews.push(view); },
+      },
+      WLPlaylist: {
+        read: async () => live,
+        duplicateEntries: () => [list[2]],
+        removeEntries: async (_, ids) => { log.push(['remove', ...ids]); live = live.filter(v => !ids.includes(v.setVideoId)); },
+        applyOrder: applyOrder || (async (_, ordered) => { log.push(['order', ...ordered]); return { applied: true, waitedMs: 0 }; }),
+      },
+      chrome: { runtime: { sendMessage: async (message) => {
+        if (message.type === 'GET_PROMPTS') return { success: true, sortPrompt: 'S', learningPrompt: 'L' };
+        log.push(['ask', message.prompt, ...message.videos.map(v => v.setVideoId)]);
+        return reply || { success: true, sortOrder: [list[1], list[0]] };
+      } } },
+    });
+    return { WLPanel, log, errors, reviews };
+  }
+
+  it('shows the saved prompt for the chosen mode before asking the model', async () => {
+    const { WLPanel, log, reviews } = setup();
+    await WLPanel.reviewSort('learning');
+    await WLPanel.reviewSort('ai');
+    assert.deepEqual(reviews.map(r => r.prompt), ['L', 'S']);
+    assert.equal(log.length, 0);
+  });
+
+  it('asks without the duplicates, then removes them before reordering', async () => {
+    const { WLPanel, log, errors } = setup();
+    await WLPanel.runSort('learning', { prompt: 'mine', removeDuplicates: true });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(log, [['ask', 'mine', 'A', 'B'], ['remove', 'C'], ['order', 'B', 'A']]);
+  });
+
+  it('removes nothing when the model fails, and retries with the same draft', async () => {
+    const { WLPanel, log, reviews } = setup({ reply: { success: false, error: 'no' } });
+    await WLPanel.runSort('learning', { prompt: 'mine', removeDuplicates: true });
+    assert.equal(log.length, 1);
+    assert.equal(reviews[0].prompt, 'mine');
+    assert.equal(reviews[0].removeDuplicates, true);
+  });
+
+  it('says the duplicates are gone when the reorder then fails', async () => {
+    const { WLPanel, errors } = setup({ applyOrder: async () => { throw new Error('boom'); } });
+    await WLPanel.runSort('learning', { prompt: 'mine', removeDuplicates: true });
+    assert.match(errors[0], /1 duplicate was removed, but the sort failed\. boom/);
+  });
+});
+
+describe('unconfirmed duplicate removal', () => {
+  it('reorders nothing and says so', async () => {
+    const errors = [];
+    let removed = false;
+    let ordered = 0;
+    const list = [{ id: 'v1', setVideoId: 'A' }, { id: 'v2', setVideoId: 'B' }, { id: 'v1', setVideoId: 'C' }];
+    let reads = 0;
+    const WLPanel = loadPanel({
+      setTimeout: () => 0,
+      WLModal: {
+        mountTrigger() {}, removeTrigger() {}, syncHeadingsToggle() {}, verifyTrigger() { return { present: false }; },
+        close() {}, open() {}, showBusy() {}, setStatus() {}, setRetry() {},
+        showError(message) { errors.push(message); },
+      },
+      WLPlaylist: {
+        read: async () => { reads++; if (removed) throw new Error('offline'); return list; },
+        duplicateEntries: () => [list[2]],
+        removeEntries: async () => { removed = true; },
+        applyOrder: async () => { ordered++; return { applied: true, waitedMs: 0 }; },
+      },
+      chrome: { runtime: { sendMessage: async () => ({ success: true, sortOrder: [list[1], list[0]] }) } },
+    });
+    await WLPanel.runSort('learning', { prompt: 'p', removeDuplicates: true });
+    assert.equal(reads, 3);
+    assert.equal(ordered, 0);
+    assert.match(errors[0], /offline\. Nothing was reordered/);
+  });
+});

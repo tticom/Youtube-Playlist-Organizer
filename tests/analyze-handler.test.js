@@ -160,6 +160,31 @@ describe('ANALYZE', () => {
   });
 });
 
+describe('prompt review', () => {
+  const settings = { provider: 'ollama', sortPrompt: 'Saved sort.', learningPrompt: 'Saved lessons.', apiKey: 'secret' };
+
+  it('hands the page the prompts and not the key', async () => {
+    const { chrome } = createChromeMock({ sync: { settings } });
+    const response = await sendMessage(chrome, { type: 'GET_PROMPTS' });
+    assert.deepEqual(response, { success: true, sortPrompt: 'Saved sort.', learningPrompt: 'Saved lessons.' });
+  });
+
+  for (const [type, reply, saved] of [
+    ['ANALYZE', '{"clusters":[]}', 'Saved sort.'],
+    ['LEARNING_ORDER', '{"subjects":[{"courses":[[1]]}]}', 'Saved lessons.'],
+  ]) {
+    it(`uses the run's prompt for ${type}, and the saved one when it is blank`, async () => {
+      const calls = stubFetch({ choices: [{ message: { content: reply } }] });
+      const { chrome, syncStore } = createChromeMock({ sync: { settings } });
+      await sendMessage(chrome, { type, videos: [video()], prompt: 'Just this once.' });
+      await sendMessage(chrome, { type, videos: [video()], prompt: '  ' });
+      assert.match(calls[0].body.messages[0].content, /Just this once\./);
+      assert.match(calls[1].body.messages[0].content, new RegExp(saved));
+      assert.deepEqual(syncStore.settings, settings, 'a run does not change the saved prompts');
+    });
+  }
+});
+
 describe('LIST_MODELS', () => {
   it('lists models using the settings in the message, not the saved ones', async () => {
     const calls = stubFetch({ data: [{ id: 'gemini-2.5-pro' }, { id: 'gemini-2.5-flash' }] });

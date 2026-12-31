@@ -47,14 +47,14 @@ lib/         (ES modules; imported by the background and the popup)
   sort.js        — buildPromptSortOrder() for the Sort prompt, buildSimpleSortOrder() for the local sorts
   classify.js    — buildPrompt(), parseClusters(), categorizeVideos(), listModels()
 background/
-  service-worker.js — message handlers: ANALYZE, LEARNING_ORDER, SORT_BY_DURATION, REFRESH_PLAYLIST, LIST_MODELS, YT_PAGE, YT_LEAVE
+  service-worker.js — message handlers: ANALYZE, LEARNING_ORDER, SORT_BY_DURATION, REFRESH_PLAYLIST, LIST_MODELS, GET_PROMPTS, YT_PAGE, YT_LEAVE
 popup/
   popup.html popup.js popup.css — settings form (module script) and the Firefox host-permission banner
 ```
 
 ### Message flow
 
-1. `WLPanel.runSort('ai')` reads the playlist through InnerTube, enriches it via `player` calls, and sends `ANALYZE` to the background.
+1. `WLPanel.reviewSort('ai')` fetches the saved prompt (`GET_PROMPTS`) and shows it for editing. `runSort('ai')` then reads the playlist through InnerTube, enriches it via `player` calls, and sends `ANALYZE` to the background.
 2. The background loads settings, refuses if the provider needs a key and none is set, builds a prompt from the user's Sort prompt, titles, channels, durations and YouTube category hints, then calls the provider: Anthropic's Messages API for `kind: 'anthropic'`, `POST {baseUrl}/chat/completions` for `kind: 'openai'` (OpenAI, Gemini's compatibility endpoint, OpenRouter, Ollama, custom).
 3. `buildPromptSortOrder` follows the model's group and video-ID order, placing Unclassified first and unavailable videos last. Nothing about the run is kept in storage.
 4. The content script applies the returned order at once. It switches the playlist's sort chip to **Manual** through the DOM (`WLViewSort`) — with any other view sort selected the write succeeds but every read keeps the view's order, so the poll below never converges — then re-reads the playlist, refuses if its entries changed, sends only the needed moves in one `browse/edit_playlist` call, polls until the read converges, stores the group map, and reloads. `WLHeadings` re-injects headings from the stored map on every page load until the playlist's video set changes or the sort chip stops reading the label recorded with the map (the user picked another view sort, which reorders the list under the headings; `checkViewSort` drops them live too); the **Hide/Show headings** chip after Organize sets a `hidden` flag on the map.

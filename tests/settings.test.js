@@ -26,7 +26,7 @@ describe('DEFAULT_SETTINGS', () => {
     assert.equal(DEFAULT_SETTINGS.provider, 'anthropic');
     assert.equal(DEFAULT_SETTINGS.apiKey, '');
     assert.match(DEFAULT_SETTINGS.sortPrompt, /Unclassified first/);
-    assert.match(DEFAULT_SETTINGS.sortPrompt, /longest to shortest/);
+    assert.match(DEFAULT_SETTINGS.sortPrompt, /shortest to longest/);
   });
 });
 
@@ -102,7 +102,7 @@ describe('loadSettings', () => {
 describe('saveSettings', () => {
   it('drops fields left over from earlier versions', () => {
     const s = normalizeSettings({ taxonomy: ['A'], maxNewCategories: 3, extraInstructions: 'x', sort: {} });
-    assert.deepEqual(Object.keys(s).sort(), ['apiKey', 'baseUrl', 'model', 'provider', 'sortPrompt']);
+    assert.deepEqual(Object.keys(s).sort(), ['apiKey', 'baseUrl', 'learningPrompt', 'model', 'provider', 'sortPrompt']);
   });
 
   it('merges a partial over the stored settings and normalizes', async () => {
